@@ -15,3 +15,5 @@ endfunction()
 turret_test(config LIBS turret_core)
 turret_test(gimbal LIBS turret_motion)
 turret_test(web_source LIBS turret_input)
+
+turret_test(web_server LIBS turret_web)
