@@ -1,14 +1,21 @@
 #pragma once
 // Vendor-neutral camera interface. BaslerCamera implements it today; anything
-// else (a mock, another vendor, the mini camera) can implement it later and be
+// else (SimCamera, another vendor, the mini camera) can implement it and be
 // plugged into StereoRig or used on its own.
+//
+// Threads: every call may come from any thread, except that a camera must not
+// be destroyed from its own frame callback. Stop() called from the callback
+// only asks the grab loop to end; the next Stop()/Close()/Start() from another
+// thread finishes the job.
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -97,6 +104,44 @@ struct Frame {
     bool valid() const { return data != nullptr; }
 };
 
+// Counts the Frames a camera has handed out, so Close() can wait for them.
+// Used by implementations: wrap Frame::owner with Track().
+class FrameLedger {
+public:
+    FrameLedger() : state_(std::make_shared<State>()) {}
+    std::shared_ptr<const void> Track(std::shared_ptr<const void> owner);
+    bool WaitAllReleased(std::chrono::milliseconds timeout) const;
+    int outstanding() const;
+
+private:
+    struct State {
+        std::mutex mutex;
+        std::condition_variable cv;
+        int count = 0;
+    };
+    struct Token;
+    std::shared_ptr<State> state_;
+};
+
+// What the hardware accepts, at the current binning. Known once open.
+struct CameraLimits {
+    int width_max = 0, height_max = 0;  // full sensor; 0 = unknown
+    int width_min = 1, height_min = 1;
+    int width_inc = 1, height_inc = 1;
+    int offset_x_inc = 1, offset_y_inc = 1;
+};
+
+// `wanted` resolved to an ROI the sensor accepts: full size and centring
+// filled in, clamped, rounded to the increments.
+Roi FitRoi(const Roi& wanted, const CameraLimits& limits);
+
+// Values as the camera reports them now (they move with auto exposure).
+struct CameraReadings {
+    double exposure_us = 0;
+    double gain_db = 0;
+    double max_fps = 0;
+};
+
 using FrameCallback = std::function<void(const Frame&)>;
 
 class Camera {
@@ -104,24 +149,33 @@ public:
     virtual ~Camera() = default;
 
     virtual bool Open() = 0;
+    // Stops, then waits (up to 1 s) for Frames still held elsewhere. A Frame
+    // held even longer stays valid: it keeps its buffer and the driver alive.
     virtual void Close() = 0;
     virtual bool IsOpen() const = 0;
+    // The device is gone (unplugged). Close() it; it will not come back.
+    virtual bool IsRemoved() const = 0;
+    virtual std::string last_error() const = 0;
 
-    // Apply the full config. Must not be grabbing.
+    // Apply the full config. Must not be grabbing. config() afterwards holds
+    // what was really applied (ROI after centring and rounding).
     virtual bool Configure(const CameraConfig& config) = 0;
-    virtual const CameraConfig& config() const = 0;
+    virtual CameraConfig config() const = 0;
 
     // Start/stop streaming. Callback runs on the camera's grab thread.
     virtual bool Start(FrameCallback callback) = 0;
     virtual void Stop() = 0;
+    // Also false after the grab loop ended by itself (device removed).
     virtual bool IsGrabbing() const = 0;
 
     // Live adjustments (allowed while grabbing).
     virtual bool SetRoiOffset(int offset_x, int offset_y) = 0;
     virtual bool SetExposure(double exposure_us) = 0;
+    virtual bool SetGain(double gain_db) = 0;
     virtual bool SoftwareTrigger() = 0;
 
     // Geometry changes need a restart; this does Stop/Configure/Start.
+    // Not from the frame callback.
     virtual bool SetRoi(const Roi& roi);
 
     // Info.
@@ -129,6 +183,8 @@ public:
     virtual double ResultingFrameRate() const = 0;  // what the camera says it can do
     virtual int SensorWidth() const = 0;            // max width at current binning
     virtual int SensorHeight() const = 0;
+    virtual CameraLimits limits() const = 0;
+    virtual CameraReadings Readings() const = 0;
 
 protected:
     FrameCallback callback_;  // kept so SetRoi() can restart streaming

@@ -1,5 +1,5 @@
 #pragma once
-// Frame <-> OpenCV helpers shared by the web view and snapshots.
+// Frame <-> OpenCV helpers shared by the browser video and snapshots.
 
 #include <opencv2/core.hpp>
 

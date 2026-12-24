@@ -4,7 +4,7 @@
 //
 // Sync modes:
 //   FreeRun       both cameras free-run; frames paired by arrival time
-//                 (no true sync - fine for bring-up only).
+//                 (no true sync, halves can be half a frame apart).
 //   Software      the rig fires a software trigger on both cameras.
 //   External      both cameras triggered from an external signal on their
 //                 trigger line (e.g. a function generator or the Pi).
@@ -12,7 +12,12 @@
 //                 `master_output_line`; right is hardware-triggered from its
 //                 `slave_input_line`. Wire left.output -> right.input.
 //
-// Both cameras always get the same ROI size/binning so stereo matching works.
+// Both cameras always get the same ROI size/binning so stereo matching works;
+// their offsets may differ.
+//
+// Threads: calls may come from any thread. Stop() from a callback only asks
+// the rig to stop; a later Stop()/Close() from another thread finishes it.
+// Start/SetRoi/Close must not be called from a callback.
 
 #include <atomic>
 #include <condition_variable>
@@ -53,34 +58,43 @@ struct StereoStats {
     uint64_t dropped_left = 0;
     uint64_t dropped_right = 0;
     double pair_rate_hz = 0.0;
+    double skew_ms = 0.0;  // of the last pair
 };
 
 using StereoCallback = std::function<void(const StereoFrame&)>;
+// Every frame of either camera, paired or not (on that camera's grab thread).
+using StereoTap = std::function<void(bool is_left, const Frame&)>;
 
 class StereoRig {
 public:
-    StereoRig(std::unique_ptr<Camera> left, std::unique_ptr<Camera> right, StereoConfig config);
-    ~StereoRig();
+    StereoRig(std::shared_ptr<Camera> left, std::shared_ptr<Camera> right, StereoConfig config);
+    ~StereoRig();  // stops; the cameras close when their last owner lets go
 
     // Convenience: two BaslerCameras from the config.
     static std::unique_ptr<StereoRig> CreateBasler(const StereoConfig& config);
 
-    bool Open();       // open + configure both
-    bool Start(StereoCallback callback);
+    // Open (if needed) and configure both. When Open() or Start() fails,
+    // nothing is left streaming and failed_camera() says which one it was.
+    bool Open();
+    bool Start(StereoCallback callback, StereoTap tap = nullptr);
     void Stop();
     void Close();
     bool IsRunning() const { return running_; }
+    Camera* failed_camera() const { return failed_; }
 
     // Same ROI on both cameras (restarts streaming if needed).
     bool SetRoi(const Roi& roi);
     // Shift the ROI on both cameras while streaming (e.g. to follow a target).
     bool MoveRoi(int offset_x, int offset_y);
     bool SetExposure(double exposure_us);
+    // Call after changing a camera's exposure directly: the frame rate, and
+    // with it the time allowed between the halves of a pair, may have moved.
+    void RefreshTolerance();
 
     StereoStats stats() const;
     Camera& left() { return *left_; }
     Camera& right() { return *right_; }
-    const StereoConfig& config() const { return config_; }
+    StereoConfig config() const;
 
 private:
     void ApplySync();
@@ -88,15 +102,19 @@ private:
     void TriggerLoop();
     double ComputeToleranceMs() const;
 
-    std::unique_ptr<Camera> left_;
-    std::unique_ptr<Camera> right_;
-    StereoConfig config_;
-    StereoCallback callback_;
+    std::shared_ptr<Camera> left_;
+    std::shared_ptr<Camera> right_;
+    StereoCallback callback_;  // set only while stopped
+    StereoTap tap_;
+    std::atomic<Camera*> failed_{nullptr};
 
+    // Held while joining camera threads, so callbacks must never need it.
+    std::recursive_mutex lifecycle_;
     std::atomic<bool> running_{false};
     std::thread trigger_thread_;
 
-    mutable std::mutex mutex_;
+    mutable std::mutex mutex_;  // everything below
+    StereoConfig config_;
     std::condition_variable pair_cv_;
     std::deque<Frame> left_queue_;
     std::deque<Frame> right_queue_;
