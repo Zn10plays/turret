@@ -1,4 +1,4 @@
-#include "stream/snapshot_writer.h"
+#include "turret/stream/snapshot_writer.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -11,7 +11,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <unistd.h>
 
-#include "stream/frame_convert.h"
+#include "turret/stream/frame_convert.h"
 
 namespace turret::stream {
 

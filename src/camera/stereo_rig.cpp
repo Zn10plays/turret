@@ -1,10 +1,10 @@
-#include "camera/stereo_rig.h"
+#include "turret/camera/stereo_rig.h"
 
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 
-#include "camera/basler_camera.h"
+#include "turret/camera/basler_camera.h"
 
 namespace turret::camera {
 

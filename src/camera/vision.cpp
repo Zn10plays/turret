@@ -1,9 +1,9 @@
-#include "camera/vision.h"
+#include "turret/camera/vision.h"
 
 #include <iostream>
 #include <vector>
 
-#include "camera/basler_camera.h"
+#include "turret/camera/basler_camera.h"
 
 namespace turret::camera {
 
