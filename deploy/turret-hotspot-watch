@@ -5,15 +5,20 @@
 #   no Wi-Fi for 45 s             -> hotspot on
 #   hotspot unused for 10 min     -> try known Wi-Fi for 45 s, else hotspot again
 #   someone chose the hotspot     -> keep it until they change it, or a reboot
+#   on a blocked network          -> leave it; it counts as no Wi-Fi
 #
-# It only ever touches the hotspot profile, and does nothing while Wi-Fi is
-# connected (with or without internet) or switched off.
+# Blocked networks are listed in /etc/turret/blocked-wifi. Apart from those it
+# only touches the hotspot profile, and does nothing while Wi-Fi is connected
+# (with or without internet) or switched off.
+#
+#   turret-hotspot-watch --block-only   stop joining blocked networks, then exit
 set -u
 export LC_ALL=C
 
 wifi_if=${TURRET_WIFI_IF:-wlan0}
 hotspot=${TURRET_HOTSPOT:-turret-hotspot}
 choice_file=${TURRET_CHOICE_FILE:-/run/turret/network-choice}
+blocked_file=${TURRET_BLOCKED_FILE:-/etc/turret/blocked-wifi}
 no_wifi_ms=${TURRET_NO_WIFI_MS:-45000}
 idle_ms=${TURRET_IDLE_MS:-600000}
 retry_ms=${TURRET_RETRY_MS:-45000}
@@ -32,19 +37,54 @@ read_now() {
 
 pause() { sleep "$(( poll_ms / 1000 )).$(printf %03d $(( poll_ms % 1000 )))"; }
 
-# wifi / hotspot / connecting / down / off (radio off, unmanaged, NM not running)
+is_blocked() {  # by SSID
+    local line
+    [[ -n $1 && -r $blocked_file ]] || return 1
+    while IFS= read -r line || [[ -n $line ]]; do
+        line=${line%$'\r'}
+        [[ -n $line && $line != \#* && $line == "$1" ]] && return 0
+    done < "$blocked_file"
+    return 1
+}
+
+# By UUID, because names need not be unique. Sets `ssid`.
+read_ssid() {
+    ssid=$(timeout 10 nmcli -g 802-11-wireless.ssid connection show uuid "$1" 2>/dev/null) || ssid=""
+    ssid=${ssid//\\/}   # nmcli escapes : and \ with a backslash
+}
+
+# NetworkManager remembers this, so blocked networks are not even joined for a
+# moment at the next boot.
+block_saved() {
+    local uuid type auto ssid
+    while IFS=: read -r uuid type auto; do
+        [[ $type == *wireless && $auto == yes ]] || continue
+        read_ssid "$uuid"
+        is_blocked "$ssid" || continue
+        if timeout 10 nmcli connection modify uuid "$uuid" connection.autoconnect no >/dev/null; then
+            log "no longer joining blocked network $ssid"
+        else
+            log "could not stop joining blocked network $ssid"
+        fi
+    done < <(timeout 10 nmcli -t -f UUID,TYPE,AUTOCONNECT connection show 2>/dev/null)
+}
+
+# wifi / blocked / hotspot / connecting / down / off (radio off, unmanaged, NM not running)
 link_state() {
-    local out key value state=0 connection=""
-    out=$(timeout 10 nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION \
+    local out key value state=0 connection="" uuid="" ssid
+    out=$(timeout 10 nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION,GENERAL.CON-UUID \
           device show "$wifi_if" 2>/dev/null) || { echo off; return; }
     while IFS=: read -r key value; do
         case $key in
             GENERAL.STATE) state=${value%% *} ;;
             GENERAL.CONNECTION) connection=$value ;;
+            GENERAL.CON-UUID) uuid=$value ;;
         esac
     done <<< "$out"
     if (( state == 100 )); then
-        if [[ $connection == "$hotspot" ]]; then echo hotspot; else echo wifi; fi
+        if [[ $connection == "$hotspot" ]]; then echo hotspot; return; fi
+        read_ssid "$uuid"
+        if is_blocked "$ssid"; then echo "blocked $uuid"; else echo wifi; fi
     elif (( state >= 40 && state < 100 )); then echo connecting
     elif (( state >= 30 )); then echo down
     else echo off
@@ -64,6 +104,13 @@ in_use() {
     [[ $stations == *Station* ]]
 }
 
+leave_blocked() {
+    log "leaving a blocked network"
+    block_saved
+    timeout 30 nmcli -w 15 connection down uuid "$1" >/dev/null \
+        || log "could not leave it; trying again"
+}
+
 hotspot_up() {
     log "starting the hotspot: $1"
     timeout 60 nmcli -w 30 connection up id "$hotspot" ifname "$wifi_if" >/dev/null \
@@ -73,17 +120,22 @@ hotspot_up() {
 try_wifi() {
     log "nobody is using the hotspot; looking for known Wi-Fi"
     timeout 30 nmcli -w 15 connection down id "$hotspot" >/dev/null
-    local start
+    local start link
     read_now; start=$now
     while (( now - start < retry_ms )); do
         pause
         [[ $(choice) == hotspot ]] && break
-        if [[ $(link_state) == wifi ]]; then log "back on Wi-Fi"; return; fi
+        link=$(link_state)
+        if [[ $link == wifi ]]; then log "back on Wi-Fi"; return; fi
+        [[ $link == blocked* ]] && leave_blocked "${link#blocked }"
         read_now
     done
     hotspot_up "no known Wi-Fi found"
 }
 
+if [[ ${1:-} == --block-only ]]; then block_saved; exit 0; fi
+
+block_saved
 read_now
 down_since=$now      # last moment with a link
 idle_since=$now      # last moment the hotspot had a client
@@ -93,6 +145,8 @@ log "watching $wifi_if"
 
 while true; do
     link=$(link_state)
+    blocked_uuid=""
+    if [[ $link == blocked* ]]; then blocked_uuid=${link#blocked }; link=blocked; fi
     read_now
     if [[ $link != "$last" ]]; then
         log "Wi-Fi: $link"
@@ -112,6 +166,9 @@ while true; do
             fi
             pause
             continue ;;
+        blocked)
+            # down_since keeps running: this is the same as having no Wi-Fi.
+            leave_blocked "$blocked_uuid" ;;
         off)
             down_since=$now ;;
         hotspot)

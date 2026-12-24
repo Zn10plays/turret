@@ -22,7 +22,10 @@ It installs two services that start at boot, creates the hotspot, opens the
 firewall for the web page, and prints the addresses and hotspot password. It
 asks before it starts the turret. **The motors stay off until someone arms
 them**, but there is no password on the page: anyone on the same network can.
-On shared or public Wi-Fi, stop the service or use the hotspot.
+So the Pi never uses the shared networks listed in `/etc/turret/blocked-wifi`
+(WhiteSky-PublicWiFi and WhiteSky-Union): it does not join them, leaves them if
+somebody else connects it, and starts the hotspot as if there were no Wi-Fi.
+Add any other shared network there, one name per line.
 
 `sudo deploy/uninstall.sh` removes it again, and keeps the config and data
 unless you add `--purge`.
@@ -71,6 +74,7 @@ its own `service.loan_socket` and `web.port`.
 | Situation | What happens |
 |---|---|
 | No known Wi-Fi for 45 s | Hotspot `turret` starts: `http://10.42.0.1:8080` |
+| Only blocked networks in range | Same as no known Wi-Fi |
 | Hotspot unused for 10 min | It goes off for up to 45 s to look for known Wi-Fi |
 | `sudo turretctl hotspot on`, or the button on the page | Hotspot until `off` or a reboot |
 | Wi-Fi connected, even without internet | Nothing |

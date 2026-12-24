@@ -1,0 +1,6 @@
+# Wi-Fi networks the turret never uses, one name (SSID) per line, exactly as
+# shown in the network list. The web page has no password, so shared networks
+# belong here. Installed as /etc/turret/blocked-wifi; edits there apply within
+# seconds.
+WhiteSky-PublicWiFi
+WhiteSky-Union
