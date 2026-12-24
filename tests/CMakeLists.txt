@@ -32,3 +32,5 @@ add_test(NAME "deploy: hotspot watcher"
   COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_hotspot_watch.sh)
 add_test(NAME "deploy: install, deploy, rollback"
   COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_deploy.sh $<TARGET_FILE:turretctl>)
+
+turret_test(web_server LIBS turret_web)

@@ -1,0 +1,45 @@
+#pragma once
+// JSON <-> plain structs for the messages in docs/api.md.
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "http_util.h"
+#include "turret/camera/camera_service.h"
+#include "turret/core/log.h"
+#include "turret/core/network.h"
+#include "turret/core/state.h"
+
+namespace turret::web {
+
+struct ClientMessage {
+    enum class Type { Unknown, Disarm, Ping, Acquire, Release, Jog, Arm, Home, Goto, Stream, Camera,
+                      Preset, PresetSave, PresetDelete, Snapshot, Hotspot };
+    Type type = Type::Unknown;
+    std::string id;             // as JSON, empty if the message had none
+    bool flag = false;          // force / fine / on
+    double yaw = 0, pitch = 0;
+    std::string name;           // camera or preset
+    camera::CameraSettings settings;
+};
+
+// False with *error if the message must not be acted on; type and id are still
+// filled in as far as they could be read. A disarm is valid whatever else the
+// message contains.
+bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error);
+
+// The state message is the same for everyone except `control`, which goes
+// between the two parts when it is sent.
+struct StateParts { std::string head, tail; };
+StateParts StateJson(const SystemState& s, const NetworkStatus& n);
+std::string JoinState(const StateParts& parts, uint64_t holder, uint64_t client);
+
+std::string HelloJson(uint64_t client, const std::string& service, const std::string& version);
+std::string ResultJson(const std::string& id, bool ok, const std::string& error);
+std::string LogEntryJson(const LogEntry& e);
+std::string SnapshotsJson(const std::vector<SnapshotInfo>& list);
+std::string StatusJson(bool ok, const std::string& error);  // body of plain HTTP replies
+
+}  // namespace turret::web
