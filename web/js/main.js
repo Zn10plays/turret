@@ -72,7 +72,8 @@ function renderHeader() {
   setIcon(chip.firstElementChild, state);
   setText(chip.lastElementChild, known ? STATES[m.state] : 'Unknown');
   setText($('motion-why'), !link.live ? `Was ${(STATES[m.state] || m.state).toLowerCase()} when last heard`
-    : m.state === 'on_loan' ? `Motors lent to ${m.loaned_to || 'another program'}` : m.fault || '');
+    : [m.state === 'on_loan' ? `Motors lent to ${m.loaned_to || 'another program'}` : '', m.fault].filter(Boolean).join('. '));
+  $('top').classList.toggle('has-why', $('motion-why').textContent !== '');
   setText($('driver'), link.live ? driverText(s) : '');
   const title = `${link.live ? STATES[m.state] || m.state : 'No connection'} - ${link.service || 'Turret'}`;
   if (document.title !== title) document.title = title;

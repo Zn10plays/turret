@@ -91,6 +91,7 @@ export class DemoBackend {
     this.pitch = new Axis(-0.021, 0.35, 1.5, 0.2);
     this.jog = { yaw: 0, pitch: 0, at: -1e9, fine: false };
     this.seenAt = performance.now();
+    this.neutral = true;
     this.streaming = true;
     this.preset = 'fast';
     this.presets = { full: { width: 0, height: 0, offset_x: -1, offset_y: -1, exposure_us: 2000 }, fast: { width: 640, height: 480, offset_x: -1, offset_y: -1, exposure_us: 2000 } };
@@ -114,7 +115,7 @@ export class DemoBackend {
   openSocket() {
     const socket = { readyState: 0, bufferedAmount: 0, onmessage: null, onclose: null,
       send: (text) => { if (this.online) this.#receive(JSON.parse(text)); },
-      close: () => { socket.readyState = 3; if (this.socket === socket) this.socket = null; } };
+      close: () => { socket.readyState = 3; if (this.socket === socket) { this.socket = null; if (this.holder === ME) this.#abandoned(); } } };
     setTimeout(() => {
       if (!this.online) { socket.readyState = 3; socket.onclose?.(); return; }
       socket.readyState = 1;
@@ -169,12 +170,13 @@ export class DemoBackend {
     this.online = false;
     const s = this.socket;
     this.socket = null;
+    if (this.holder === ME) this.#abandoned();
     if (s) { s.readyState = 3; s.onclose?.(); }
     setTimeout(() => { this.online = true; }, ms);
   }
   freeze(ms = 5000) { this.online = false; setTimeout(() => { this.online = true; }, ms); }
   takeover(client = 3) { this.holder = client; }
-  drivePs4(on = true) { this.ps4 = on; this.source = on ? 'ps4' : 'none'; if (on) this.jog.at = -1e9; }
+  drivePs4(on = true) { this.ps4 = on; if (on) this.source = 'ps4'; this.ps4At = performance.now(); }
 
   // --- server
   log(level, module, text) {
@@ -184,8 +186,12 @@ export class DemoBackend {
     this.#emit({ type: 'log', entries: [entry] });
   }
   #emit(m) { const s = this.socket; if (s && this.online && s.readyState === 1) s.onmessage?.({ data: JSON.stringify(m) }); }
+  #ps4Busy() { return Boolean(this.ps4) || performance.now() - (this.ps4At || -1e9) < 500; }
+  // The browser in control is gone: brake, hold, disarm after 5 s.
+  #abandoned() { this.holder = 0; this.goneAt = performance.now(); if (this.source === 'web') this.source = 'none'; }
   #disarm() {
-    if (this.state === 'armed') { this.state = 'safe'; this.log('info', 'gimbal', 'disarmed'); }
+    if (this.state === 'armed' || this.state === 'fault') { this.log('info', 'gimbal', this.state === 'fault' ? 'fault cleared' : 'disarmed'); this.state = 'safe'; }
+    if (this.state === 'safe') this.fault = '';
     this.source = this.ps4 ? 'ps4' : 'none';
   }
   #receive(m) {
@@ -203,18 +209,25 @@ export class DemoBackend {
       case 'disarm': if (this.answersDisarm) this.#disarm(); return null;
       case 'acquire':
         if (this.holder && !mine && !m.force) return 'another browser has control';
+        if (!mine) this.neutral = false;
         this.holder = ME;
         return null;
-      case 'release': if (mine) this.holder = 0; return null;
+      case 'release': if (mine) this.#abandoned(); return null;
       case 'jog':
         if (!mine) return 'you do not have control';
+        this.jogSeen = performance.now();
+        if (this.#ps4Busy()) { this.neutral = false; return null; }
+        // Neutral gate: must be seen at rest before it counts.
+        if (!this.neutral) { if (!m.yaw && !m.pitch) this.neutral = true; return null; }
         this.jog = { yaw: m.yaw, pitch: m.pitch, fine: m.fine, at: performance.now() };
         if (this.state === 'armed' && (m.yaw || m.pitch)) { this.source = 'web'; this.ps4 = false; }
         return null;
       case 'arm':
         if (!mine) return 'you do not have control';
         if (this.state === 'unavailable' || this.state === 'on_loan') return 'motors are not available';
+        if (this.#ps4Busy()) { this.fault = 'arm refused: the PS4 controller is in use'; return null; }
         this.state = 'armed';
+        this.neutral = false;
         this.fault = '';
         this.source = 'web';
         this.log('info', 'gimbal', 'armed by web');
@@ -222,6 +235,7 @@ export class DemoBackend {
       case 'home': case 'goto': {
         const e = needArmed();
         if (e) return e;
+        if (this.#ps4Busy()) { this.fault = `${m.type} refused: the PS4 controller is in use`; return null; }
         for (const a of ['yaw', 'pitch']) { this[a].mode = 'goto'; this[a].target = m.type === 'home' ? 0 : clamp(m[a], this[a].min, this[a].max); }
         this.source = 'web';
         return null;
@@ -276,7 +290,15 @@ export class DemoBackend {
     const now = performance.now();
     const dt = Math.min(0.1, (now - this.lastTick) / 1000);
     this.lastTick = now;
-    if (this.holder === ME && now - this.seenAt > CLIENT_TIMEOUT_MS) this.holder = 0;
+    if (this.holder === ME && now - this.seenAt > CLIENT_TIMEOUT_MS) this.#abandoned();
+    if (this.holder || this.ps4) this.goneAt = 0;
+    // No input for a moment reads as zero, which opens the neutral gate.
+    if (now - this.jog.at > JOG_TIMEOUT_MS && now - (this.jogSeen || 0) > JOG_TIMEOUT_MS && !this.#ps4Busy()) this.neutral = true;
+    if (this.goneAt && this.state === 'armed' && now - this.goneAt > 5000) {
+      this.#disarm();
+      this.fault = 'was disarmed: the browser in control is gone';
+      this.log('warn', 'gimbal', this.fault);
+    }
     const armed = this.state === 'armed';
     let jy = 0;
     let jp = 0;

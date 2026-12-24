@@ -91,14 +91,15 @@ export class Jog {
     this.fine = false;
     this.onFineKey = null;
     this.keys = new Map();   // code -> time pressed
+    this.down = new Set();   // drive keys physically down, counted or not
     this.moving = false;
     this.pitch = new Stick('pitch', 'Pitch', ['Down', 'Up'], this);
     this.yaw = new Stick('yaw', 'Yaw', ['Left', 'Right'], this);
     host.append(this.pitch.track, this.yaw.track);
 
     window.addEventListener('keydown', (e) => this.#keyDown(e));
-    window.addEventListener('keyup', (e) => { if (this.keys.delete(e.code)) this.tick(); });
-    window.addEventListener('blur', () => this.zero());
+    window.addEventListener('keyup', (e) => { this.down.delete(e.code); if (this.keys.delete(e.code)) this.tick(); });
+    window.addEventListener('blur', () => { this.down.clear(); this.zero(); });
     window.addEventListener('pagehide', () => this.zero());
     window.addEventListener('turret-stop', () => this.zero());
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.zero(); });
@@ -111,6 +112,13 @@ export class Jog {
     if (this.enabled === on) return;
     this.enabled = on;
     if (!on) this.zero();
+  }
+
+  // Something is held that does not count, because it was pressed before
+  // driving was possible (the server wants to see a zero first as well).
+  get mustRelease() {
+    return [this.yaw, this.pitch].some((s) => s.pointers.size && s.active === null)
+      || [...this.down].some((code) => !this.keys.has(code));
   }
 
   zero() {
@@ -129,6 +137,7 @@ export class Jog {
     if (e.code === 'KeyF' && !e.repeat) { this.onFineKey?.(); return; }
     if (!KEYS[e.code]) return;
     e.preventDefault();       // no scrolling, also when driving is not possible
+    this.down.add(e.code);
     // A repeat is the tail of a press that was cancelled: needs a fresh press.
     if (e.repeat || !this.enabled) return;
     this.keys.set(e.code, performance.now());

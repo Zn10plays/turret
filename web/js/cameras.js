@@ -42,7 +42,6 @@ export function setupCameras(link) {
   const snap = el('button', { type: 'button', text: 'Snapshot', onclick: async () => {
     if (await report(link.request({ type: 'snapshot' }), 'Snapshot')) notice('Snapshot requested.');
   } });
-  const why = el('p', { class: 'slim', hidden: true });
   const picker = el('div', { class: 'segments', role: 'group', 'aria-label': 'Camera to change' });
   const note = el('p', { class: 'hint' });
 
@@ -129,7 +128,7 @@ export function setupCameras(link) {
     el('div', { class: 'panel' }, el('h2', { text: 'Region' }), roi.node),
     el('div', { class: 'panel' }, el('h2', { text: 'Presets' }), presetList, presetConfirm, presetForm));
   const galleryPanel = el('div', { class: 'panel' }, el('h2', { text: 'Snapshots' }), galleryNote, viewer, gallery, more);
-  $('cameras').append(el('div', { class: 'row cam-bar' }, power.node, snap), why, settings, galleryPanel);
+  $('cameras').append(el('div', { class: 'row cam-bar' }, power.node, snap), settings, galleryPanel);
 
   let pickerKey = '';
   function renderPicker(cams) {
@@ -199,8 +198,6 @@ export function setupCameras(link) {
     power.sync(v.streaming);
     setDisabled(power.node, usable ? null : 'Not available now');
     setDisabled(snap, !usable ? 'Not available now' : !cams.some((c) => c.state === 'streaming') ? 'No camera is running' : null);
-    show(why, Boolean(lines));
-    setText(why, lines);
     show(settings, !lines);
     show(galleryPanel, true);
     if (!lines) {

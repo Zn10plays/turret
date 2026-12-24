@@ -163,7 +163,9 @@ export const realBackend = {
     const node = document.createElement('img');
     node.alt = `Live view, ${camera} camera`;
     node.draggable = false;
-    node.src = `/stream/${encodeURIComponent(camera)}`;
+    // Firefox shows its last cached picture again for a repeated URL instead of
+    // reconnecting, so every opening gets its own query (the server ignores it).
+    node.src = `/stream/${encodeURIComponent(camera)}?t=${Date.now()}`;
     return { node, close() { node.removeAttribute('src'); node.src = ''; node.remove(); } };
   },
   snapshotImage(name) {

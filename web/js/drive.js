@@ -57,11 +57,11 @@ export function setupDrive(link) {
   function blocked({ forArm = false } = {}) {
     if (!link.live) return 'No connection.';
     const m = link.state.motion;
-    if (m.state === 'unavailable') return `Motors unavailable${m.fault ? `: ${m.fault}` : '.'}`;
+    if (m.state === 'unavailable') return 'Motors unavailable. Still trying to reach them.';
     if (m.state === 'on_loan') return `Motors are on loan to ${m.loaned_to || 'another program'}.`;
     if (!link.state.control.yours) return link.state.control.holder ? 'Another browser has control.' : 'Take control first.';
     if (forArm) return m.state === 'armed' ? 'Already armed.' : null;
-    if (m.state === 'fault') return `Stopped by a fault${m.fault ? ` (${m.fault})` : ''}. Hold Arm to try again.`;
+    if (m.state === 'fault') return 'Stopped by a fault. Clear it, or hold Arm to arm again.';
     if (m.state !== 'armed') return 'Not armed. Hold Arm for one second.';
     if (otherDriver(m) && !override) return `${m.source === 'ps4' ? 'The PS4 controller' : 'The tracker'} is driving.`;
     return null;
@@ -92,6 +92,9 @@ export function setupDrive(link) {
     done: () => report(link.request({ type: 'arm' }), 'Arm'),
   });
   $('home').addEventListener('click', () => report(link.request({ type: 'home' }), 'Home'));
+
+  // Disarm is what clears a fault on the server; it needs no control.
+  $('clear-fault').addEventListener('click', () => report(link.request({ type: 'disarm' }), 'Clear fault'));
 
   const setFine = (on) => {
     jog.fine = on;
@@ -184,11 +187,14 @@ export function setupDrive(link) {
     const why = blocked();
     jog.setEnabled(!why);
     $('sticks').classList.toggle('disabled', Boolean(why));
-    setText($('block'), why || (override && otherDriver(s.motion) ? 'Move a stick to take over from the current driver.' : ''));
+    setText($('block'), why || (jog.mustRelease ? 'Release the stick or key first, then drive.' : '') || (override && otherDriver(s.motion) ? 'Move a stick to take over. The PS4 has priority while its sticks move.' : ''));
     const armWhy = blocked({ forArm: true });
     setDisabled($('arm'), armWhy);
     setText($('arm').querySelector('.label'), link.live && s.motion.state === 'armed' ? 'Armed' : 'Hold to arm');
     setDisabled($('home'), why);
+    const fault = link.live && s.motion.state === 'fault';
+    show($('clear-fault'), fault);
+    show($('home'), !fault);
     renderGoto();
 
     const btn = $('control-btn');

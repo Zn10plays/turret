@@ -43,7 +43,7 @@ body {
 #tabs button { flex: 1; background: transparent; border-color: transparent; border-radius: 6px; padding: 0 4px; }
 #tabs button[aria-current=true] { border-color: var(--edge); background: var(--raised); }
 
-#lost { border: 2px solid var(--bad); border-radius: 8px; padding: 8px 12px; font-weight: 600; }
+#lost { position: sticky; top: 0; z-index: 3; background: var(--panel); border: 2px solid var(--bad); border-radius: 8px; padding: 8px 12px; font-weight: 600; }
 #notices { position: fixed; z-index: 5; left: 12px; right: 12px; top: 92px; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
 .notice { pointer-events: auto; display: flex; gap: 8px; align-items: center; max-width: 520px; padding: 9px 14px; background: var(--raised); border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; cursor: pointer; }
 .notice.error { border: 2px solid var(--bad); }
@@ -66,7 +66,10 @@ body {
   #top { display: flex; gap: 14px; align-items: center; padding: 3px 12px; padding-left: max(12px, env(safe-area-inset-left)); }
   #top .ident { order: 2; margin-left: auto; }
   #top .motion { flex-wrap: nowrap; }
-  #motion-why, #driver { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #driver { white-space: nowrap; }
+  #motion-why { min-width: 0; font-size: .8rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .has-why h1 { display: none; }
+  .has-why .ident { flex: none; }
   #link span { display: none; }
   [data-link=lost] #link span { display: inline; }
   #dock { border-top: 0; border-left: 1px solid var(--line); padding: 8px; padding-right: max(8px, env(safe-area-inset-right)); box-sizing: content-box; width: 96px; }
@@ -84,6 +87,7 @@ body {
   [data-tab=drive] #lost { grid-area: lost; }
   [data-tab=drive] #live { grid-area: live; }
   .readouts { grid-area: read; }
+  #readouts .ends { display: none; }
   .control { grid-area: ctl; }
   .armrow { grid-area: arm; }
   #block { grid-area: why; }
@@ -91,8 +95,8 @@ body {
   .stick.yaw { grid-area: yaw; }
   .more { grid-area: more; }
   [data-tab=drive] .stick { height: calc(var(--vh, 100dvh) - 74px); max-height: 310px; position: sticky; top: 0; }
-  [data-tab=drive] figure { --vmax: 26vh; }
-  #motion-why:not(:empty) + #driver { display: none; }
+  [data-tab=drive] figure { --vmax: 24vh; }
+
   [data-tab=cameras] #main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: start; }
   [data-tab=cameras] #live { position: sticky; top: 0; }
   [data-tab=cameras] #lost { grid-column: 1 / -1; }
