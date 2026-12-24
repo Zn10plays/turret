@@ -20,6 +20,9 @@ turret through your browser. Requests without `Origin` (curl) are allowed.
 | `GET /snapshots/<name>` | one PNG |
 | `POST /api/stop` | disarm; for scripts and as a fallback for the STOP button |
 
+Errors have the body `{"ok":false,"error":"..."}`. One address may have 4 video
+streams open (8 in total); more get 503. The page may not use inline scripts.
+
 ## WebSocket `/ws`
 
 Text frames, one JSON object each.
@@ -62,7 +65,8 @@ Text frames, one JSON object each.
 
 ### Browser → server
 
-Any message may carry a numeric `id` to get a `result`.
+Any message may carry a numeric `id` to get a `result`. `ok` means accepted, not
+finished. Camera and network results can arrive after later control results.
 
 | Message | Needs control | Notes |
 |---|---|---|
