@@ -1,4 +1,4 @@
-turret_module(camera camera.cpp basler_camera.cpp stereo_rig.cpp vision.cpp)
+turret_module(camera camera.cpp basler_camera.cpp sim_camera.cpp camera_driver.cpp stereo_rig.cpp frame_hub.cpp)
 target_link_libraries(turret_camera PUBLIC turret_core)
 
 # Basler pylon SDK (optional). Without it BaslerCamera builds as a stub.
@@ -31,3 +31,8 @@ if(TURRET_PYLON_FOUND)
   target_include_directories(turret_camera SYSTEM PRIVATE ${TURRET_PYLON_INCLUDES})
   target_link_libraries(turret_camera PRIVATE ${TURRET_PYLON_LIBS})
 endif()
+
+# What turretd uses. Separate because it sits on top of both turret_camera and
+# turret_stream (which itself needs turret_camera).
+turret_module(vision camera_manager.cpp preset_store.cpp)
+target_link_libraries(turret_vision PUBLIC turret_core turret_camera turret_stream)
