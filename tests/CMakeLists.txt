@@ -22,3 +22,13 @@ if(TURRET_WITH_MOTEUS)
   turret_test(moteus_frames LIBS turret_motion moteus::cpp)
 endif()
 turret_test(cameras LIBS turret_vision)
+
+# Platform: loans, network, deployment
+turret_test(loan LIBS turret_core)
+target_compile_definitions(test_loan PRIVATE TURRETCTL="$<TARGET_FILE:turretctl>")
+add_dependencies(test_loan turretctl)
+turret_test(platform LIBS turret_core)
+add_test(NAME "deploy: hotspot watcher"
+  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_hotspot_watch.sh)
+add_test(NAME "deploy: install, deploy, rollback"
+  COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/test_deploy.sh $<TARGET_FILE:turretctl>)
