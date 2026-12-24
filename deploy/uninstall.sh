@@ -51,6 +51,8 @@ fi
 echo "==> Removing the program"
 run rm -rf "$root/opt/turret" "$root/run/turret"
 [[ -L $root/usr/local/bin/turretctl ]] && run rm -f "$root/usr/local/bin/turretctl"
+echo "Wi-Fi networks listed in /etc/turret/blocked-wifi are still not joined by"
+echo "themselves. To undo: nmcli connection modify <name> connection.autoconnect yes"
 if (( purge )); then
     run rm -rf "$root/etc/turret" "$root/var/lib/turret"
 else

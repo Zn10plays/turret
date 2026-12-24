@@ -86,6 +86,19 @@ step "Installing the turretctl command"
 run install -d -m 755 "$root/usr/local/bin"
 run ln -sfn /opt/turret/bin/turretctl "$root/usr/local/bin/turretctl"
 
+# ---- Blocked Wi-Fi -------------------------------------------------------
+if [[ -e $root/etc/turret/blocked-wifi ]]; then
+    step "Keeping your list of blocked Wi-Fi networks"
+else
+    step "Creating $root/etc/turret/blocked-wifi"
+    run install -d -m 755 "$root/etc/turret"
+    run install -m 644 "$src/deploy/blocked-wifi" "$root/etc/turret/blocked-wifi"
+fi
+list=$root/etc/turret/blocked-wifi
+[[ -e $list ]] || list=$src/deploy/blocked-wifi
+echo "    the Pi will not join: $(grep -v '^#' "$list" | paste -sd, | sed 's/,/, /g')"
+sys "$src/deploy/turret-hotspot-watch" --block-only
+
 # ---- Hotspot -----------------------------------------------------------
 if (( hotspot )); then
     if [[ -z $root ]]; then

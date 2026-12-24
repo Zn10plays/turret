@@ -11,10 +11,19 @@ cat > "$dir/bin/nmcli" <<'F'
 #!/usr/bin/env bash
 cd "$FAKE" || exit 1
 case "$*" in
+  *"-g 802-11-wireless.ssid connection show uuid u-shared"*) echo 'Shared\: Net' ;;
+  *"-g 802-11-wireless.ssid connection show uuid u-"*) echo "My Net" ;;
+  *"-f UUID,TYPE,AUTOCONNECT connection show"*)
+    echo "u-home:802-11-wireless:yes"; echo "u-eth:802-3-ethernet:yes"
+    [[ -e unjoined ]] || echo "u-shared:802-11-wireless:yes" ;;
+  *"connection modify uuid u-shared connection.autoconnect no"*) echo block >> log; touch unjoined ;;
+  *"connection down uuid u-shared"*) echo leave >> log
+     if [[ -e known ]]; then echo wifi > state; else echo down > state; fi ;;
   *GENERAL.STATE*)
     case $(cat state) in
-      wifi) echo "GENERAL.STATE:100 (connected)"; echo "GENERAL.CONNECTION:My: Net" ;;
-      nointernet) echo "GENERAL.STATE:100 (connected (site only))"; echo "GENERAL.CONNECTION:Cafe" ;;
+      wifi) echo "GENERAL.STATE:100 (connected)"; echo "GENERAL.CONNECTION:My: Net"; echo "GENERAL.CON-UUID:u-home" ;;
+      shared) echo "GENERAL.STATE:100 (connected)"; echo "GENERAL.CONNECTION:any name"; echo "GENERAL.CON-UUID:u-shared" ;;
+      nointernet) echo "GENERAL.STATE:100 (connected (site only))"; echo "GENERAL.CONNECTION:Cafe"; echo "GENERAL.CON-UUID:u-cafe" ;;
       hotspot) echo "GENERAL.STATE:100 (connected)"; echo "GENERAL.CONNECTION:turret-hotspot" ;;
       connecting) echo "GENERAL.STATE:50 (connecting)"; echo "GENERAL.CONNECTION:My: Net" ;;
       down) echo "GENERAL.STATE:30 (disconnected)"; echo "GENERAL.CONNECTION:" ;;
@@ -33,16 +42,18 @@ cat > "$dir/bin/iw" <<'F'
 exit 0
 F
 chmod +x "$dir/bin/"*
-export FAKE=$dir PATH="$dir/bin:$PATH" TURRET_CHOICE_FILE="$dir/choice"
+export FAKE=$dir PATH="$dir/bin:$PATH" TURRET_CHOICE_FILE="$dir/choice" TURRET_BLOCKED_FILE="$dir/blocked"
 export TURRET_NO_WIFI_MS=600 TURRET_IDLE_MS=600 TURRET_RETRY_MS=400 TURRET_SETTLE_MS=600 TURRET_POLL_MS=50
 
 failed=0
+blocked=()
 # scenario NAME STATE CHOICE: starts the watcher from a clean slate
 scenario() {
     name=$1
     [[ -n $pid ]] && { kill "$pid"; wait "$pid" 2>/dev/null; }
-    rm -f "$dir"/{client,known,choice,log}
+    rm -f "$dir"/{client,known,choice,log,unjoined}
     touch "$dir/log"
+    printf '%s\n' "${blocked[@]}" > "$dir/blocked"
     echo "$2" > "$dir/state"
     [[ -n $3 ]] && echo "$3" > "$dir/choice"
     [[ -n ${4:-} ]] && touch "$dir/$4"
@@ -75,5 +86,15 @@ scenario "Wi-Fi picked later ends the choice" wifi hotspot; sleep 0.3
 [[ $(cat "$dir/choice") == hotspot ]] || { echo "FAIL $name: too early"; failed=1; }
 sleep 1; expect ""
 [[ $(cat "$dir/choice") == auto ]] || { echo "FAIL $name: still forced"; failed=1; }
+scenario "nothing blocked: shared network is used" shared ""; sleep 1; expect ""
+blocked=("# comment" "" "Shared: Net")
+scenario "blocked is never joined, others are left alone" wifi ""; eventually "block "; sleep 1; expect "block "
+scenario "on a blocked network: leaves, then hotspot" shared ""; eventually "block leave up "
+scenario "blocked, but known Wi-Fi is there" shared "" known; eventually "block leave "; sleep 1; expect "block leave "
+blocked=("Shared")
+scenario "only the exact name is blocked" shared ""; sleep 1; expect ""
+kill "$pid"; wait "$pid" 2>/dev/null; pid=""
+echo "Shared: Net" > "$dir/blocked"; : > "$dir/log"; name="--block-only"
+"$watch" --block-only > "$dir/out"; expect "block "
 (( failed )) || echo "all passed"
 exit $failed
