@@ -2,7 +2,8 @@
 // A piece of hardware the service can hand to another process and take back
 // (`turretctl borrow motors -- ./my_test`). Implemented by MotionController
 // ("motors") and CameraManager ("cameras"); driven by the LoanBroker.
-// Both calls come from the broker's thread and may block for a few seconds.
+// Calls come from a broker thread, never two at once for the same device, and
+// may block for a few seconds.
 
 #include <string>
 

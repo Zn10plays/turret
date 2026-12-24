@@ -36,7 +36,8 @@ LimitMEMLOCK=infinity
 NoNewPrivileges=yes
 ProtectSystem=full
 ProtectHome=read-only
-PrivateTmp=yes
+# No PrivateTmp: the pi3hat lock is /tmp/.pi3hat-lock, and it must also stop a
+# program started by hand from driving the motors at the same time.
 ProtectHostname=yes
 ProtectControlGroups=yes
 ProtectKernelModules=yes

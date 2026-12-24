@@ -9,6 +9,7 @@
 // bad config, a second instance or a taken web port stop it.
 
 #include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -93,6 +94,8 @@ int Run(const Config& cfg) {
         std::filesystem::create_directories(std::filesystem::path(cfg.service.loan_socket).parent_path(), ec);
         LoanBroker::Options o;
         o.socket_path = cfg.service.loan_socket;
+        // sudo members are root-equivalent already, so this gives nothing away.
+        if (geteuid() == 0) o.group = "sudo";
         broker = std::make_unique<LoanBroker>(o, std::vector<Loanable*>{&motion, &cameras});
         std::string error;
         if (!broker->Start(&error)) {
