@@ -1,5 +1,7 @@
 # Web API
 
+A query string is ignored on every GET path (the page uses it to defeat caching).
+
 One port serves the page, the JSON API, video and a WebSocket. There is **no
 password**. Requests whose `Origin` header does not match the `Host` header are
 rejected with 403 (HTTP and WebSocket), and `Host` must be an IP address,
