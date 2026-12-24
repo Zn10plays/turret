@@ -466,6 +466,7 @@ TEST_CASE("browser video") {
     std::atomic<int> got{0};
     std::atomic<uint64_t> max_seq{0};
     std::vector<std::thread> viewers;
+    const auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < 6; ++i) {
         viewers.emplace_back([&] {
             Jpeg mine = j;
@@ -476,9 +477,10 @@ TEST_CASE("browser video") {
         });
     }
     for (auto& v : viewers) v.join();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const uint64_t images = max_seq - j.seq;
     CHECK(images >= 5);
-    CHECK(images <= 17);                          // view_fps, not the camera's rate
+    CHECK(images <= 15 * seconds + 3);            // view_fps, not the camera's rate
     CHECK(got > static_cast<int>(images) * 3);    // shared by all six
     for (int i = 0; i < 6; ++i) t.m->RemoveViewer("right");
     t.m->RemoveViewer("right");                   // one too many does no harm

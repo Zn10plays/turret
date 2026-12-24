@@ -81,6 +81,14 @@ double GetFloat(GenApi::INodeMap& nm, std::initializer_list<const char*> names) 
     return 0.0;
 }
 
+void FindDevices(Pylon::DeviceInfoList_t& out, bool usb_only) {
+    auto& factory = Pylon::CTlFactory::GetInstance();
+    if (!usb_only) { factory.EnumerateDevices(out); return; }
+    Pylon::DeviceInfoList_t filter;
+    filter.push_back(Pylon::CDeviceInfo().SetDeviceClass(Pylon::BaslerUsbDeviceClass));
+    factory.EnumerateDevices(out, filter);
+}
+
 CameraInfo ToInfo(const Pylon::CDeviceInfo& d) {
     CameraInfo i;
     i.serial = d.GetSerialNumber().c_str();
@@ -117,12 +125,12 @@ struct BaslerCamera::Impl {
 
 bool BaslerCamera::Available() { return true; }
 
-std::vector<CameraInfo> BaslerCamera::ListDevices() {
+std::vector<CameraInfo> BaslerCamera::ListDevices(bool usb_only) {
     PylonSession session;
     std::vector<CameraInfo> out;
     try {
         Pylon::DeviceInfoList_t devices;
-        Pylon::CTlFactory::GetInstance().EnumerateDevices(devices);
+        FindDevices(devices, usb_only);
         for (const auto& d : devices) out.push_back(ToInfo(d));
     } catch (const Pylon::GenericException& e) {
         LOG_WARN("camera") << "device search failed: " << e.GetDescription();
@@ -169,16 +177,20 @@ bool BaslerCamera::Open() {
     try {
         auto& factory = Pylon::CTlFactory::GetInstance();
         Pylon::DeviceInfoList_t devices;
-        factory.EnumerateDevices(devices);
-
         const Pylon::CDeviceInfo* chosen = nullptr;
         if (!config_.serial.empty()) {
-            for (const auto& d : devices) {
-                if (config_.serial == d.GetSerialNumber().c_str()) { chosen = &d; break; }
+            for (const bool usb_only : {true, false}) {
+                devices.clear();
+                FindDevices(devices, usb_only);
+                for (const auto& d : devices) {
+                    if (config_.serial == d.GetSerialNumber().c_str()) { chosen = &d; break; }
+                }
+                if (chosen) break;
             }
-        } else if (config_.device_index >= 0 &&
-                   config_.device_index < static_cast<int>(devices.size())) {
-            chosen = &devices[config_.device_index];
+        } else {
+            FindDevices(devices, false);
+            const int i = config_.device_index;
+            if (i >= 0 && i < static_cast<int>(devices.size())) chosen = &devices[i];
         }
         if (!chosen) {
             return Fail("camera not found (serial '" + config_.serial + "', index " +
@@ -587,7 +599,7 @@ PylonSession::~PylonSession() {}
 struct BaslerCamera::Impl {};
 
 bool BaslerCamera::Available() { return false; }
-std::vector<CameraInfo> BaslerCamera::ListDevices() { return {}; }
+std::vector<CameraInfo> BaslerCamera::ListDevices(bool) { return {}; }
 
 BaslerCamera::BaslerCamera(CameraConfig config)
     : impl_(std::make_unique<Impl>()), config_(std::move(config)) {}

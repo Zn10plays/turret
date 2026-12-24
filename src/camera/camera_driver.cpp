@@ -7,11 +7,13 @@
 namespace turret::camera {
 namespace {
 
+// USB cameras only: this search runs every few seconds next to a streaming
+// camera, and the one for GigE cameras would block the worker for 250 ms.
 class BaslerDriver : public CameraDriver {
 public:
     std::vector<CameraInfo> Enumerate() override {
         Resume();
-        return BaslerCamera::ListDevices();
+        return BaslerCamera::ListDevices(true);
     }
     std::unique_ptr<Camera> Create(const CameraConfig& config) override {
         Resume();

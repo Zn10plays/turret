@@ -25,7 +25,9 @@ public:
 
     // True if this binary was built against the pylon SDK.
     static bool Available();
-    static std::vector<CameraInfo> ListDevices();
+    // usb_only takes about 1 ms; the full search asks the network for GigE
+    // cameras and takes 250 ms.
+    static std::vector<CameraInfo> ListDevices(bool usb_only = false);
 
     bool Open() override;
     void Close() override;
