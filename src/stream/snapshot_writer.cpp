@@ -4,13 +4,14 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
-#include <iostream>
 #include <sstream>
 
 #include <opencv2/imgcodecs.hpp>
 #include <unistd.h>
 
+#include "turret/core/log.h"
 #include "turret/stream/frame_convert.h"
 
 namespace turret::stream {
@@ -40,8 +41,9 @@ std::string Timestamp() {
 
 }  // namespace
 
-SnapshotWriter::SnapshotWriter(std::string directory)
-    : dir_(std::move(directory)), worker_(&SnapshotWriter::Worker, this) {}
+SnapshotWriter::SnapshotWriter(std::string directory, int min_free_mb, size_t max_queue)
+    : dir_(std::move(directory)), min_free_mb_(min_free_mb), max_queue_(max_queue),
+      worker_(&SnapshotWriter::Worker, this) {}
 
 SnapshotWriter::~SnapshotWriter() {
     {
@@ -52,14 +54,44 @@ SnapshotWriter::~SnapshotWriter() {
     worker_.join();
 }
 
-bool SnapshotWriter::Save(const std::vector<camera::Frame>& frames) {
+bool SnapshotWriter::HasSpace(std::string* error) const {
+    namespace fs = std::filesystem;
+    // The folder may not exist yet: ask about the nearest one that does.
+    fs::path p = fs::absolute(dir_).lexically_normal();
+    std::error_code ec;
+    while (!fs::exists(p, ec) && p.has_relative_path()) p = p.parent_path();
+    const auto space = fs::space(p, ec);
+    if (ec) {
+        if (error) *error = "cannot check the free disk space: " + ec.message();
+        return false;
+    }
+    const auto free_mb = space.available / (1024 * 1024);
+    if (free_mb >= static_cast<uintmax_t>(min_free_mb_)) return true;
+    if (error) {
+        *error = "disk almost full: " + std::to_string(free_mb) + " MB free, snapshots need " +
+                 std::to_string(min_free_mb_) + " MB";
+    }
+    return false;
+}
+
+bool SnapshotWriter::Save(const std::vector<camera::Frame>& frames, std::string* error) {
+    auto fail = [&](const std::string& what) {
+        if (error) *error = what;
+        return false;
+    };
+    {   // Before copying megabytes of pixels.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (jobs_.size() + (writing_ ? 1 : 0) + frames.size() > max_queue_) {
+            return fail("still saving the previous snapshots");
+        }
+    }
+    if (!HasSpace(error)) return false;
     const std::string stamp = Timestamp();
     std::vector<Job> jobs;
     for (const auto& f : frames) {
         cv::Mat raw = FrameToMat(f);
         if (raw.empty()) {
-            std::cerr << "\n[Snapshot] can't save pixel format " << f.pixel_format << "\n";
-            return false;
+            return fail("can't save pixel format " + f.pixel_format);
         }
         std::ostringstream name;
         name << stamp << "_" << f.camera_name << "_f" << f.frame_number << ".png";
@@ -78,35 +110,50 @@ std::string SnapshotWriter::last_path() const {
     return last_path_;
 }
 
+bool SnapshotWriter::Write(const Job& job) {
+    std::error_code ec;
+    if (!std::filesystem::exists(dir_, ec)) {
+        std::filesystem::create_directories(dir_, ec);
+        GiveToSudoUser(dir_);
+    }
+    const std::string part = job.path + ".part";
+    try {
+        std::vector<uchar> png;
+        if (!cv::imencode(".png", job.image, png)) return false;
+        std::ofstream out(part, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+        out.close();
+        if (out) std::filesystem::rename(part, job.path, ec);
+        if (!out || ec) {
+            std::filesystem::remove(part, ec);
+            return false;
+        }
+    } catch (const cv::Exception& e) {
+        LOG_WARN("snapshot") << e.what();
+        return false;
+    }
+    GiveToSudoUser(job.path);
+    return true;
+}
+
 void SnapshotWriter::Worker() {
     while (true) {
         Job job;
         {
             std::unique_lock<std::mutex> lock(mutex_);
+            writing_ = false;
             cv_.wait(lock, [&] { return stopping_ || !jobs_.empty(); });
             if (jobs_.empty()) return;  // stopping and drained
             job = std::move(jobs_.front());
             jobs_.pop_front();
+            writing_ = true;
         }
-
-        std::error_code ec;
-        if (!std::filesystem::exists(dir_)) {
-            std::filesystem::create_directories(dir_, ec);
-            GiveToSudoUser(dir_);
-        }
-        bool ok = false;
-        try {
-            ok = cv::imwrite(job.path, job.image);
-        } catch (const cv::Exception& e) {
-            std::cerr << "\n[Snapshot] " << e.what() << "\n";
-        }
-        if (ok) {
-            GiveToSudoUser(job.path);
-            std::cout << "\n[Snapshot] saved " << job.path << "\n";
+        if (Write(job)) {
+            LOG_INFO("snapshot") << "saved " << job.path;
             std::lock_guard<std::mutex> lock(mutex_);
             last_path_ = job.path;
         } else {
-            std::cerr << "\n[Snapshot] failed to write " << job.path << "\n";
+            LOG_ERROR("snapshot") << "failed to write " << job.path;
         }
     }
 }
