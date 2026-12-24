@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -28,10 +29,12 @@ public:
 
     bool Open() override;
     void Close() override;
-    bool IsOpen() const override;
+    bool IsOpen() const override { return open_; }
+    bool IsRemoved() const override;
+    std::string last_error() const override;
 
     bool Configure(const CameraConfig& config) override;
-    const CameraConfig& config() const override { return config_; }
+    CameraConfig config() const override;
 
     bool Start(FrameCallback callback) override;
     void Stop() override;
@@ -39,25 +42,54 @@ public:
 
     bool SetRoiOffset(int offset_x, int offset_y) override;
     bool SetExposure(double exposure_us) override;
+    bool SetGain(double gain_db) override;
     bool SoftwareTrigger() override;
 
     CameraInfo info() const override;
     double ResultingFrameRate() const override;
     int SensorWidth() const override;
     int SensorHeight() const override;
+    CameraLimits limits() const override;
+    CameraReadings Readings() const override;
 
     // Escape hatch for features not covered above (GenICam node name/value).
     bool SetParameter(const std::string& name, const std::string& value);
     std::string GetParameter(const std::string& name) const;
 
 private:
-    void GrabLoop();
+    void GrabLoop(std::string name, std::string pixel_format);
+    bool Fail(const std::string& what) const;  // log + remember; returns false
 
     struct Impl;
     std::unique_ptr<Impl> impl_;
+
+    // Locks, always taken in this order. The grab thread must never need
+    // lifecycle_, because Stop() joins it while holding that.
+    std::recursive_mutex lifecycle_;               // open/configure/start/stop
+    mutable std::recursive_mutex device_;          // node map, config_, limits_
+    mutable std::mutex error_mutex_;
+
     CameraConfig config_;
+    CameraLimits limits_;
+    mutable std::string last_error_;
+    std::atomic<bool> open_{false};
     std::atomic<bool> grabbing_{false};
+    std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> removed_{false};
+    std::atomic<std::thread::id> grab_thread_id_{};
     std::thread grab_thread_;
+    FrameLedger ledger_;
+};
+
+// Drop pylon's process-wide state once no camera or Frame uses it, so another
+// process can open the cameras. BaslerDriver keeps it loaded in between,
+// because loading it for every device search is slow.
+class PylonSession {
+public:
+    PylonSession();
+    ~PylonSession();
+    PylonSession(const PylonSession&) = delete;
+    PylonSession& operator=(const PylonSession&) = delete;
 };
 
 }  // namespace turret::camera

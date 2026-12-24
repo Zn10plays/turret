@@ -2,14 +2,18 @@
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 
 #include "turret/camera/basler_camera.h"
+#include "turret/core/log.h"
 
 namespace turret::camera {
 
 namespace {
-constexpr size_t kMaxQueue = 8;
+// Unmatched frames kept per side. Each one holds a driver buffer.
+constexpr size_t kMaxQueue = 4;
+
+// Rig whose callback this thread is running, if any.
+thread_local const StereoRig* t_in_callback = nullptr;
 
 double MsBetween(std::chrono::steady_clock::time_point a,
                  std::chrono::steady_clock::time_point b) {
@@ -27,11 +31,11 @@ const char* ToString(StereoSync sync) {
     return "?";
 }
 
-StereoRig::StereoRig(std::unique_ptr<Camera> left, std::unique_ptr<Camera> right,
+StereoRig::StereoRig(std::shared_ptr<Camera> left, std::shared_ptr<Camera> right,
                      StereoConfig config)
     : left_(std::move(left)), right_(std::move(right)), config_(std::move(config)) {}
 
-StereoRig::~StereoRig() { Close(); }
+StereoRig::~StereoRig() { Stop(); }
 
 std::unique_ptr<StereoRig> StereoRig::CreateBasler(const StereoConfig& config) {
     return std::make_unique<StereoRig>(std::make_unique<BaslerCamera>(config.left),
@@ -40,12 +44,14 @@ std::unique_ptr<StereoRig> StereoRig::CreateBasler(const StereoConfig& config) {
 }
 
 void StereoRig::ApplySync() {
+    std::lock_guard<std::mutex> lock(mutex_);
     CameraConfig& l = config_.left;
     CameraConfig& r = config_.right;
 
     // Identical geometry on both sides.
     r.pixel_format = l.pixel_format;
-    r.roi = l.roi;
+    r.roi.width = l.roi.width;
+    r.roi.height = l.roi.height;
     r.binning_h = l.binning_h;
     r.binning_v = l.binning_v;
     l.strobe_line.clear();
@@ -73,29 +79,57 @@ void StereoRig::ApplySync() {
 }
 
 bool StereoRig::Open() {
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
     ApplySync();
-    if (!left_->Open() || !right_->Open()) return false;
-    if (!left_->Configure(config_.left) || !right_->Configure(config_.right)) return false;
-    std::cout << "[Stereo] open, sync " << ToString(config_.sync) << ", left max "
-              << left_->ResultingFrameRate() << " fps, right max "
-              << right_->ResultingFrameRate() << " fps\n";
+    const StereoConfig c = config();
+    failed_ = nullptr;
+    for (const bool is_left : {true, false}) {
+        Camera& cam = is_left ? *left_ : *right_;
+        if (!cam.Open() || !cam.Configure(is_left ? c.left : c.right)) {
+            failed_ = &cam;
+            return false;
+        }
+    }
+    LOG_INFO("camera") << "stereo: sync " << ToString(c.sync) << ", left max "
+                       << left_->ResultingFrameRate() << " fps, right max "
+                       << right_->ResultingFrameRate() << " fps";
     return true;
 }
 
+StereoConfig StereoRig::config() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return config_;
+}
+
 double StereoRig::ComputeToleranceMs() const {
-    if (config_.pair_tolerance_ms > 0) return config_.pair_tolerance_ms;
+    const StereoConfig c = config();
+    if (c.pair_tolerance_ms > 0) return c.pair_tolerance_ms;
     double rate = std::min(left_->ResultingFrameRate(), right_->ResultingFrameRate());
-    if (config_.sync == StereoSync::Software && config_.software_trigger_hz > 0) {
-        rate = std::min(rate > 0 ? rate : config_.software_trigger_hz, config_.software_trigger_hz);
+    if (c.sync == StereoSync::Software && c.software_trigger_hz > 0) {
+        rate = std::min(rate > 0 ? rate : c.software_trigger_hz, c.software_trigger_hz);
     }
     if (rate <= 0) return 10.0;
+    // Free-running halves are up to half a period apart; anything tighter
+    // would give no pairs at all at an unlucky phase.
+    if (c.sync == StereoSync::FreeRun) return 0.6 * 1000.0 / rate;
     // Under half a frame period so neighbouring frames can't be confused.
     return std::min(0.45 * 1000.0 / rate, 20.0);
 }
 
-bool StereoRig::Start(StereoCallback callback) {
+void StereoRig::RefreshTolerance() {
+    const double ms = ComputeToleranceMs();
+    std::lock_guard<std::mutex> lock(mutex_);
+    tolerance_ms_ = ms;
+}
+
+bool StereoRig::Start(StereoCallback callback, StereoTap tap) {
+    if (t_in_callback == this) return false;
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
     if (running_) return false;
+    Stop();  // finish a stop that was only requested from a callback
     callback_ = std::move(callback);
+    tap_ = std::move(tap);
+    failed_ = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         left_queue_.clear();
@@ -104,25 +138,35 @@ bool StereoRig::Start(StereoCallback callback) {
         rate_window_start_ = std::chrono::steady_clock::now();
         rate_window_pairs_ = 0;
     }
-    tolerance_ms_ = ComputeToleranceMs();
+    RefreshTolerance();
 
+    running_ = true;
     // Slave/right first so it is armed before the master produces pulses.
-    if (!right_->Start([this](const Frame& f) { OnFrame(false, f); })) return false;
-    if (!left_->Start([this](const Frame& f) { OnFrame(true, f); })) {
-        right_->Stop();
+    Camera* failed = nullptr;
+    if (!right_->Start([this](const Frame& f) { OnFrame(false, f); })) failed = right_.get();
+    else if (!left_->Start([this](const Frame& f) { OnFrame(true, f); })) failed = left_.get();
+    if (failed) {
+        Stop();
+        failed_ = failed;
         return false;
     }
-    running_ = true;
-    if (config_.sync == StereoSync::Software) {
+    const StereoConfig c = config();
+    if (c.sync == StereoSync::Software) {
         trigger_thread_ = std::thread(&StereoRig::TriggerLoop, this);
     }
-    std::cout << "[Stereo] streaming, pair tolerance " << tolerance_ms_ << " ms\n";
     return true;
 }
 
 void StereoRig::Stop() {
-    running_ = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        running_ = false;
+    }
     pair_cv_.notify_all();
+    // Joining from a callback would deadlock: the other camera's thread may be
+    // in here as well.
+    if (t_in_callback == this) return;
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
     if (trigger_thread_.joinable()) trigger_thread_.join();
     left_->Stop();
     right_->Stop();
@@ -133,15 +177,17 @@ void StereoRig::Stop() {
 
 void StereoRig::Close() {
     Stop();
+    if (t_in_callback == this) return;
     left_->Close();
     right_->Close();
 }
 
 void StereoRig::TriggerLoop() {
     using clock = std::chrono::steady_clock;
-    const bool paced = config_.software_trigger_hz > 0;
+    const double hz = config().software_trigger_hz;
+    const bool paced = hz > 0;
     const auto period = paced ? std::chrono::duration_cast<clock::duration>(
-                                    std::chrono::duration<double>(1.0 / config_.software_trigger_hz))
+                                    std::chrono::duration<double>(1.0 / hz))
                               : clock::duration::zero();
     auto next = clock::now();
 
@@ -155,8 +201,9 @@ void StereoRig::TriggerLoop() {
         right_->SoftwareTrigger();
 
         if (paced) {
-            next += period;
-            std::this_thread::sleep_until(next);
+            next = std::max(next + period, clock::now());  // no burst after a stall
+            std::unique_lock<std::mutex> lock(mutex_);
+            pair_cv_.wait_until(lock, next, [&] { return !running_; });
         } else {
             // As fast as possible: wait for this pair (or time out and refire).
             std::unique_lock<std::mutex> lock(mutex_);
@@ -167,6 +214,13 @@ void StereoRig::TriggerLoop() {
 }
 
 void StereoRig::OnFrame(bool is_left, const Frame& frame) {
+    if (!running_) return;
+    struct Guard {
+        explicit Guard(const StereoRig* r) { t_in_callback = r; }
+        ~Guard() { t_in_callback = nullptr; }
+    } guard(this);
+    if (tap_) tap_(is_left, frame);
+
     StereoFrame pair;
     bool matched = false;
     {
@@ -189,6 +243,7 @@ void StereoRig::OnFrame(bool is_left, const Frame& frame) {
             pair.left = is_left ? frame : o;
             pair.right = is_left ? o : frame;
             pair.skew_ms = best_dt;
+            stats_.skew_ms = best_dt;
             pair.pair_number = stats_.pairs++;
             dropped_other += best;  // older, never-matched frames
             other.erase(other.begin(), other.begin() + best + 1);
@@ -228,14 +283,21 @@ void StereoRig::OnFrame(bool is_left, const Frame& frame) {
 }
 
 bool StereoRig::SetRoi(const Roi& roi) {
+    if (t_in_callback == this) return false;
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
     const bool was_running = running_;
     StereoCallback cb = callback_;
-    if (was_running) Stop();
-
-    config_.left.roi = roi;
-    config_.right.roi = roi;
-    bool ok = left_->Configure(config_.left) && right_->Configure(config_.right);
-    if (was_running) ok = Start(std::move(cb)) && ok;
+    StereoTap tap = tap_;
+    Stop();
+    StereoConfig c;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        config_.left.roi = roi;
+        config_.right.roi = roi;
+        c = config_;
+    }
+    bool ok = left_->Configure(c.left) && right_->Configure(c.right);
+    if (was_running) ok = Start(std::move(cb), std::move(tap)) && ok;
     return ok;
 }
 
@@ -243,6 +305,7 @@ bool StereoRig::MoveRoi(int offset_x, int offset_y) {
     const bool ok = left_->SetRoiOffset(offset_x, offset_y) &
                     right_->SetRoiOffset(offset_x, offset_y);
     if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
         config_.left.roi.offset_x = config_.right.roi.offset_x = offset_x;
         config_.left.roi.offset_y = config_.right.roi.offset_y = offset_y;
     }
@@ -251,13 +314,20 @@ bool StereoRig::MoveRoi(int offset_x, int offset_y) {
 
 bool StereoRig::SetExposure(double exposure_us) {
     const bool ok = left_->SetExposure(exposure_us) & right_->SetExposure(exposure_us);
-    if (ok) config_.left.exposure_us = config_.right.exposure_us = exposure_us;
+    if (ok) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        config_.left.exposure_us = config_.right.exposure_us = exposure_us;
+    }
+    RefreshTolerance();
     return ok;
 }
 
 StereoStats StereoRig::stats() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return stats_;
+    StereoStats s = stats_;
+    // The rate is only updated when a pair arrives, so it would freeze.
+    if (MsBetween(std::chrono::steady_clock::now(), rate_window_start_) > 3000.0) s.pair_rate_hz = 0;
+    return s;
 }
 
 }  // namespace turret::camera
