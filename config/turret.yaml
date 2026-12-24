@@ -1,0 +1,42 @@
+# Turret configuration for the real hardware. Docs: docs/configuration.md
+# Unknown keys and out-of-range values stop the service at start-up with a
+# message. Relative paths are relative to this file.
+
+service:
+  name: turret
+  loan_socket: /run/turret/loan.sock   # used by `turretctl borrow`
+  state_dir: /var/lib/turret           # presets saved from the web page
+  network_control: true                # allow hotspot switching from the page
+
+motion:
+  driver: moteus        # moteus / sim / none
+  # Revolutions and rev/s of the gimbal output; positive = right / up.
+  # min/max can be narrowed here but never widened past +-0.5.
+  yaw:   {motor_id: 2, can_bus: 1, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 1.0, accel_limit: 4.0, goto_speed: 0.5, max_torque: 1.0}
+  pitch: {motor_id: 1, can_bus: 3, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 0.4, accel_limit: 1.5, goto_speed: 0.2, max_torque: 1.0}
+  lost_source_disarm_s: 5   # controller/browser vanished: brake, hold, then disarm
+  teleop:
+    yaw:   {gain: 1.0, max: 1.0, deadzone: 0.08, expo: 0.5}
+    pitch: {gain: 0.35, max: 0.35, deadzone: 0.08, expo: 0.5}
+    fine_scale: 0.2
+
+input:
+  ps4_enabled: true
+  web_jog_timeout_ms: 300
+
+cameras:
+  driver: basler        # basler / sim / none
+  autostart: true
+  left_serial: ""             # not fitted yet; empty = any unclaimed camera
+  right_serial: "21720592"    # acA2000-165um
+  sync: auto            # auto / cable / software / free
+  default_preset: fast
+  presets:
+    - {name: full, width: 0, height: 0, exposure_us: 2000}
+    - {name: fast, width: 640, height: 480, exposure_us: 2000}
+  snapshot_dir: /var/lib/turret/snapshots
+  snapshot_min_free_mb: 300
+
+web:
+  port: 8080
+  root: ../web

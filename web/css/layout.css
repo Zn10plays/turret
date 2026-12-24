@@ -1,0 +1,127 @@
+/* The page is a fixed frame: header, dock (STOP and tabs) and a scrolling
+   middle. The dock is its own grid area, so content cannot cover it.
+     upright phone    header / main / dock at the bottom
+     phone on its side  dock on the right, sticks at both edges
+     wide             dock top right without tabs, everything on one page */
+body {
+  display: grid; height: var(--vh, 100dvh); overflow: hidden;
+  grid-template: "top" auto "main" minmax(0, 1fr) "dock" auto / minmax(0, 1fr);
+}
+#top { grid-area: top; padding: 6px 12px; padding-top: max(6px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); background: var(--panel); z-index: 2; min-width: 0; }
+#main { grid-area: main; overflow: auto; scrollbar-color: var(--edge) var(--bg); overscroll-behavior: contain; padding: 8px 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+#dock { grid-area: dock; z-index: 10; background: var(--panel); border-top: 1px solid var(--line); padding: 8px 12px; padding-bottom: max(6px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 6px; }
+
+.ident, .motion { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ident h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.badge { border: 1px dashed var(--warn); color: var(--warn); border-radius: 4px; padding: 0 6px; font-size: .8rem; font-weight: 650; }
+[data-theme=red] .badge { color: var(--text); }
+.linkstate { display: inline-flex; gap: 5px; align-items: center; color: var(--dim); font-size: .87rem; white-space: nowrap; }
+[data-link=lost] .linkstate { color: var(--bad); font-weight: 650; }
+#theme { margin-left: auto; padding: 0 10px; font-size: .87rem; white-space: nowrap; }
+.motion { flex-wrap: wrap; row-gap: 2px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 2px solid var(--edge); border-radius: 6px; white-space: nowrap; }
+.chip[data-state=safe] { border-color: var(--good); }
+.chip[data-state=safe] .icon { color: var(--good); }
+.chip[data-state=armed] { background: var(--warn); border-color: var(--warn); color: var(--on-warn); }
+.chip[data-state=fault], .chip[data-state=unavailable] { border-color: var(--bad); }
+.chip[data-state=fault] .icon, .chip[data-state=unavailable] .icon { color: var(--bad); }
+.chip[data-state=unknown] { border-style: dashed; color: var(--dim); }
+#motion-why { font-size: .87rem; overflow-wrap: anywhere; }
+#motion-why:empty, #driver:empty { display: none; }
+#driver { color: var(--dim); font-size: .87rem; }
+
+#stop {
+  min-height: 60px; width: 100%; flex-direction: column; gap: 0; line-height: 1.15;
+  background: var(--stop); color: var(--on-stop); border: 2px solid var(--on-stop); border-radius: 8px;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+#stop strong { font-size: 1.45rem; letter-spacing: .06em; }
+#stop small { font-size: .8rem; font-weight: 550; }
+#stop:active { background: var(--stop-hi); }
+#stop:focus-visible { outline-offset: -7px; outline-color: var(--on-stop); }
+#tabs { display: flex; gap: 6px; }
+#tabs button { flex: 1; background: transparent; border-color: transparent; border-radius: 6px; padding: 0 4px; }
+#tabs button[aria-current=true] { border-color: var(--edge); background: var(--raised); }
+
+#lost { position: sticky; top: 0; z-index: 3; background: var(--panel); border: 2px solid var(--bad); border-radius: 8px; padding: 8px 12px; font-weight: 600; }
+#notices { position: fixed; z-index: 5; left: 12px; right: 12px; top: 92px; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
+.notice { pointer-events: auto; display: flex; gap: 8px; align-items: center; max-width: 520px; padding: 9px 14px; background: var(--raised); border: 1px solid var(--edge); border-radius: 8px; overflow-wrap: anywhere; cursor: pointer; }
+.notice.error { border: 2px solid var(--bad); }
+.notice .icon { color: var(--good); }
+.notice.error .icon { color: var(--bad); }
+
+/* one section at a time; live video accompanies driving and camera settings */
+#drive, #cameras, #system { display: none; }
+[data-tab=drive] #drive { display: flex; flex-direction: column; gap: 8px; }
+[data-tab=cameras] #cameras, [data-tab=system] #system { display: grid; gap: 12px; }
+[data-tab=system] #live { display: none; }
+
+/* small screens: while driving, only what fits next to the sticks */
+@media (max-width: 899px), (max-height: 520px) {
+  [data-tab=drive] figcaption .extra, [data-tab=drive] #live .slim.absent { display: none; }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  body { grid-template: "top dock" auto "main dock" minmax(0, 1fr) / minmax(0, 1fr) auto; }
+  #top { display: flex; gap: 14px; align-items: center; padding: 3px 12px; padding-left: max(12px, env(safe-area-inset-left)); }
+  #top .ident { order: 2; margin-left: auto; }
+  #top .motion { flex-wrap: nowrap; }
+  #driver { white-space: nowrap; }
+  #motion-why { min-width: 0; font-size: .8rem; line-height: 1.2; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .has-why h1 { display: none; }
+  .has-why .ident { flex: none; }
+  #link span { display: none; }
+  [data-link=lost] #link span { display: inline; }
+  #dock { border-top: 0; border-left: 1px solid var(--line); padding: 8px; padding-right: max(8px, env(safe-area-inset-right)); box-sizing: content-box; width: 96px; }
+  #stop { flex: 1; }
+  #tabs { flex-direction: column; }
+  #tabs button { flex: none; }
+  #main { padding: 6px 12px 12px; padding-left: max(12px, env(safe-area-inset-left)); }
+  #notices { top: 56px; right: 130px; }
+
+  [data-tab=drive] #main {
+    display: grid; column-gap: 12px; row-gap: 6px; align-content: start;
+    grid-template: "lost lost lost" auto "pitch live yaw" auto "pitch read yaw" auto "pitch ctl yaw" auto "pitch arm yaw" auto "pitch why yaw" auto "more more more" auto / 116px minmax(0, 1fr) 150px;
+  }
+  [data-tab=drive] #drive, [data-tab=drive] .sticks { display: contents; }
+  [data-tab=drive] #lost { grid-area: lost; }
+  [data-tab=drive] #live { grid-area: live; }
+  .readouts { grid-area: read; }
+  #readouts .ends { display: none; }
+  .control { grid-area: ctl; }
+  .armrow { grid-area: arm; }
+  #block { grid-area: why; }
+  .stick.pitch { grid-area: pitch; }
+  .stick.yaw { grid-area: yaw; }
+  .more { grid-area: more; }
+  [data-tab=drive] .stick { height: calc(var(--vh, 100dvh) - 74px); max-height: 310px; position: sticky; top: 0; }
+  [data-tab=drive] figure { --vmax: 24vh; }
+
+  [data-tab=cameras] #main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); align-items: start; }
+  [data-tab=cameras] #live { position: sticky; top: 0; }
+  [data-tab=cameras] #lost { grid-column: 1 / -1; }
+  [data-tab=system] #system { grid-template-columns: 1fr 1fr; }
+}
+
+@media (min-width: 900px) and (min-height: 521px) {
+  body { grid-template: "top dock" auto "main main" minmax(0, 1fr) / minmax(0, 1fr) auto; }
+  #top { display: flex; align-items: center; gap: 24px; padding: 8px 16px; }
+  #top .ident { flex: 1; order: 2; }
+  .motion { flex-wrap: nowrap; }
+  #dock { border-top: 0; border-bottom: 1px solid var(--line); padding: 8px 16px 8px 0; }
+  #stop { width: 210px; }
+  #tabs { display: none; }
+  #notices { top: 90px; }
+  #main {
+    display: grid; gap: 12px; padding: 12px 16px 24px; align-content: start; align-items: start;
+    grid-template: "lost lost" auto "live drive" auto "cams drive" auto "sys drive" 1fr / minmax(0, 1fr) 400px;
+  }
+  body #lost { grid-area: lost; }
+  body[data-tab] #live { grid-area: live; display: flex; }
+  body[data-tab] #drive { grid-area: drive; display: flex; flex-direction: column; gap: 10px; position: sticky; top: 0; }
+  body[data-tab] #cameras { grid-area: cams; display: grid; gap: 12px; }
+  body[data-tab] #system { grid-area: sys; display: grid; gap: 12px; grid-template-columns: 1fr 1fr; }
+  body[data-tab] figure { --vmax: 60vh; }
+}
+@media (min-width: 900px), (max-height: 520px) and (orientation: landscape) { .wide { grid-column: 1 / -1; } }
+@media (min-width: 1600px) and (min-height: 521px) { #main { grid-template-columns: minmax(0, 1fr) 460px; } }

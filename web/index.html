@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-link="connecting">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0f1114">
+<title>Turret</title>
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="css/theme.css">
+<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/panels.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body data-tab="drive">
+
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-safe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-armed" viewBox="0 0 16 16"><path d="M8 1l7 7-7 7-7-7z" fill="currentColor"/></symbol>
+  <symbol id="i-fault" viewBox="0 0 16 16"><path d="M8 1.5L15.2 14.5H.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 6v4M8 11.4v1.4" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-unavailable" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="2.4"/></symbol>
+  <symbol id="i-on_loan" viewBox="0 0 16 16"><path d="M1 5h11M9 2l3 3-3 3M15 11H4M7 8l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-unknown" viewBox="0 0 16 16"><path d="M5 5.5C5 2 11 2 11 5.5 11 8 8 7.8 8 10M8 12v2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 16 16"><path d="M2.5 8.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
+  <symbol id="i-off" viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" stroke-width="2.2"/></symbol>
+</svg>
+
+<header id="top">
+  <div class="ident">
+    <h1 id="service">Turret</h1>
+    <span id="demo-badge" class="badge" hidden>Demo</span>
+    <span id="link" class="linkstate" role="status"><svg class="icon"><use href="#i-off"></use></svg><span>Connecting</span></span>
+    <button id="theme" type="button" class="quiet"></button>
+  </div>
+  <div class="motion">
+    <span id="motion-chip" class="chip" data-state="unknown"><svg class="icon"><use href="#i-unknown"></use></svg><strong>Unknown</strong></span>
+    <span id="motion-why"></span>
+    <span id="driver"></span>
+  </div>
+</header>
+
+<div id="dock">
+  <button id="stop" type="button" aria-describedby="stop-note"><strong>STOP</strong><small id="stop-note">Space or Esc</small></button>
+  <nav id="tabs" aria-label="Sections">
+    <button type="button" data-tab="drive">Drive</button>
+    <button type="button" data-tab="cameras">Cameras</button>
+    <button type="button" data-tab="system">System</button>
+  </nav>
+</div>
+
+<main id="main">
+  <div id="lost" role="alert" hidden></div>
+
+  <section id="live" aria-label="Live video"></section>
+
+  <section id="drive" aria-label="Drive">
+    <div class="readouts frozen" id="readouts"></div>
+    <div class="control" id="control">
+      <span id="control-text"></span>
+      <button id="control-btn" type="button">Take control</button>
+      <div class="slot" id="control-confirm"></div>
+    </div>
+    <div class="armrow">
+      <button id="arm" type="button" class="hold"><span class="fill"></span><span class="label">Hold to arm</span></button>
+      <button id="home" type="button">Home</button>
+      <button id="clear-fault" type="button" hidden>Clear fault</button>
+      <button id="fine" type="button" role="switch" aria-checked="false">Fine <b>off</b></button>
+    </div>
+    <p id="block" role="status"></p>
+    <div class="sticks" id="sticks"></div>
+    <div class="more">
+      <div class="goto panel">
+        <h2>Position</h2>
+        <div class="goto-grid">
+          <div id="pad" class="pad frozen" role="img" aria-label="Position within the travel limits"></div>
+          <form id="goto-form" autocomplete="off">
+            <label>Yaw, degrees<input id="goto-yaw" type="number" step="0.1" inputmode="text"></label>
+            <label>Pitch, degrees<input id="goto-pitch" type="number" step="0.1" inputmode="text"></label>
+            <button id="goto-btn" type="submit">Go to</button>
+            <button id="goto-clear" type="button" class="quiet">Clear</button>
+          </form>
+        </div>
+        <p class="hint" id="goto-hint">Click the square to choose a position, then press Go to.</p>
+      </div>
+      <div class="panel">
+        <h2>Axes</h2>
+        <table id="axes" class="frozen"></table>
+      </div>
+      <p class="hint keys">Keyboard: arrows or WASD drive, F switches fine mode, Space or Esc stops.</p>
+    </div>
+  </section>
+
+  <section id="cameras" aria-label="Camera settings"></section>
+  <section id="system" aria-label="System"></section>
+</main>
+
+<div id="notices" role="status" aria-live="polite"></div>
+<noscript>This page needs JavaScript.</noscript>
+</body>
+</html>

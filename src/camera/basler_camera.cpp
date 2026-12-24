@@ -1,9 +1,10 @@
-#include "camera/basler_camera.h"
+#include "turret/camera/basler_camera.h"
 
-#include <iostream>
+#include <chrono>
+
+#include "turret/core/log.h"
 
 #ifdef TURRET_HAVE_PYLON
-#include <mutex>
 #include <pylon/PylonIncludes.h>
 #include <pylon/BaslerUniversalInstantCamera.h>
 #endif
@@ -34,9 +35,10 @@ private:
     static int& count() { static int c = 0; return c; }
 };
 
-struct PylonScope {
-    PylonScope() { PylonRuntime::Acquire(); }
-    ~PylonScope() { PylonRuntime::Release(); }
+// Keeps a grabbed buffer, and the pylon runtime it needs, alive for a Frame.
+struct HeldResult {
+    std::shared_ptr<PylonSession> session;  // declared first = released last
+    Pylon::CGrabResultPtr result;
 };
 
 // --- small GenICam helpers: try each name until one is writable ---------
@@ -79,6 +81,14 @@ double GetFloat(GenApi::INodeMap& nm, std::initializer_list<const char*> names) 
     return 0.0;
 }
 
+void FindDevices(Pylon::DeviceInfoList_t& out, bool usb_only) {
+    auto& factory = Pylon::CTlFactory::GetInstance();
+    if (!usb_only) { factory.EnumerateDevices(out); return; }
+    Pylon::DeviceInfoList_t filter;
+    filter.push_back(Pylon::CDeviceInfo().SetDeviceClass(Pylon::BaslerUsbDeviceClass));
+    factory.EnumerateDevices(out, filter);
+}
+
 CameraInfo ToInfo(const Pylon::CDeviceInfo& d) {
     CameraInfo i;
     i.serial = d.GetSerialNumber().c_str();
@@ -89,24 +99,41 @@ CameraInfo ToInfo(const Pylon::CDeviceInfo& d) {
     return i;
 }
 
+// Offsets shrink the reported maximum width, hence WidthMax/HeightMax.
+void ReadLimits(GenApi::INodeMap& nm, CameraLimits& l) {
+    Pylon::CIntegerParameter w(nm, "Width"), h(nm, "Height"), x(nm, "OffsetX"), y(nm, "OffsetY");
+    l.width_max = static_cast<int>(GetInt(nm, "WidthMax", w.GetMax()));
+    l.height_max = static_cast<int>(GetInt(nm, "HeightMax", h.GetMax()));
+    l.width_min = static_cast<int>(w.GetMin());
+    l.height_min = static_cast<int>(h.GetMin());
+    l.width_inc = static_cast<int>(w.GetInc());
+    l.height_inc = static_cast<int>(h.GetInc());
+    if (x.IsReadable()) l.offset_x_inc = static_cast<int>(x.GetInc());
+    if (y.IsReadable()) l.offset_y_inc = static_cast<int>(y.GetInc());
+}
+
 }  // namespace
 
+PylonSession::PylonSession() { PylonRuntime::Acquire(); }
+PylonSession::~PylonSession() { PylonRuntime::Release(); }
+
 struct BaslerCamera::Impl {
-    PylonScope runtime;  // must be constructed before / destroyed after camera
+    // Must be constructed before / destroyed after camera.
+    std::shared_ptr<PylonSession> session = std::make_shared<PylonSession>();
     Pylon::CBaslerUniversalInstantCamera camera;
 };
 
 bool BaslerCamera::Available() { return true; }
 
-std::vector<CameraInfo> BaslerCamera::ListDevices() {
-    PylonScope runtime;
+std::vector<CameraInfo> BaslerCamera::ListDevices(bool usb_only) {
+    PylonSession session;
     std::vector<CameraInfo> out;
     try {
         Pylon::DeviceInfoList_t devices;
-        Pylon::CTlFactory::GetInstance().EnumerateDevices(devices);
+        FindDevices(devices, usb_only);
         for (const auto& d : devices) out.push_back(ToInfo(d));
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler] enumerate failed: " << e.GetDescription() << "\n";
+        LOG_WARN("camera") << "device search failed: " << e.GetDescription();
     }
     return out;
 }
@@ -116,66 +143,114 @@ BaslerCamera::BaslerCamera(CameraConfig config)
 
 BaslerCamera::~BaslerCamera() { Close(); }
 
+bool BaslerCamera::Fail(const std::string& what) const {
+    std::string name;
+    {
+        std::lock_guard<std::recursive_mutex> lock(device_);
+        name = config_.name;
+    }
+    LOG_WARN("camera") << name << ": " << what;
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    last_error_ = what;
+    return false;
+}
+
+std::string BaslerCamera::last_error() const {
+    std::lock_guard<std::mutex> lock(error_mutex_);
+    return last_error_;
+}
+
+CameraConfig BaslerCamera::config() const {
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    return config_;
+}
+
+CameraLimits BaslerCamera::limits() const {
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    return limits_;
+}
+
 bool BaslerCamera::Open() {
-    if (IsOpen()) return true;
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (open_) return true;
     try {
         auto& factory = Pylon::CTlFactory::GetInstance();
         Pylon::DeviceInfoList_t devices;
-        factory.EnumerateDevices(devices);
-
         const Pylon::CDeviceInfo* chosen = nullptr;
         if (!config_.serial.empty()) {
-            for (const auto& d : devices) {
-                if (config_.serial == d.GetSerialNumber().c_str()) { chosen = &d; break; }
+            for (const bool usb_only : {true, false}) {
+                devices.clear();
+                FindDevices(devices, usb_only);
+                for (const auto& d : devices) {
+                    if (config_.serial == d.GetSerialNumber().c_str()) { chosen = &d; break; }
+                }
+                if (chosen) break;
             }
-        } else if (config_.device_index >= 0 &&
-                   config_.device_index < static_cast<int>(devices.size())) {
-            chosen = &devices[config_.device_index];
+        } else {
+            FindDevices(devices, false);
+            const int i = config_.device_index;
+            if (i >= 0 && i < static_cast<int>(devices.size())) chosen = &devices[i];
         }
         if (!chosen) {
-            std::cerr << "[Basler:" << config_.name << "] camera not found (serial='"
-                      << config_.serial << "', index " << config_.device_index
-                      << ", " << devices.size() << " device(s) present)\n";
-            return false;
+            return Fail("camera not found (serial '" + config_.serial + "', index " +
+                        std::to_string(config_.device_index) + ", " +
+                        std::to_string(devices.size()) + " device(s) present)");
         }
 
         impl_->camera.Attach(factory.CreateDevice(*chosen));
         impl_->camera.Open();
-        const auto i = info();
-        std::cout << "[Basler:" << config_.name << "] opened " << i.model << " s/n "
-                  << i.serial << " (" << i.device_class << ")\n";
+        removed_ = false;
+        open_ = true;
+        ReadLimits(impl_->camera.GetNodeMap(), limits_);
+        const auto i = ToInfo(impl_->camera.GetDeviceInfo());
+        LOG_INFO("camera") << config_.name << ": opened " << i.model << " s/n " << i.serial
+                           << " (" << i.device_class << ")";
         return true;
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] open failed: " << e.GetDescription() << "\n";
+        Fail(std::string("open failed: ") + e.GetDescription());
+        open_ = false;
+        try {  // leave nothing attached, or the next Open() would trip over it
+            impl_->camera.DestroyDevice();
+        } catch (const Pylon::GenericException&) {
+        }
         return false;
     }
 }
 
 void BaslerCamera::Close() {
+    if (grab_thread_id_ == std::this_thread::get_id()) { Stop(); return; }
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
     Stop();
+    if (!open_) return;
+    if (!ledger_.WaitAllReleased(std::chrono::seconds(1))) {
+        LOG_WARN("camera") << config().name << ": closing while " << ledger_.outstanding()
+                           << " image(s) are still in use";
+    }
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    open_ = false;
     try {
         if (impl_->camera.IsPylonDeviceAttached()) {
             if (impl_->camera.IsOpen()) impl_->camera.Close();
             impl_->camera.DestroyDevice();
         }
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] close: " << e.GetDescription() << "\n";
+        LOG_WARN("camera") << config_.name << ": close: " << e.GetDescription();
     }
 }
 
-bool BaslerCamera::IsOpen() const {
-    return impl_->camera.IsPylonDeviceAttached() && impl_->camera.IsOpen();
+bool BaslerCamera::IsRemoved() const {
+    if (removed_) return true;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    return open_ && impl_->camera.IsCameraDeviceRemoved();
 }
 
 bool BaslerCamera::Configure(const CameraConfig& cfg) {
-    if (!IsOpen()) {
-        std::cerr << "[Basler:" << cfg.name << "] Configure: camera not open\n";
-        return false;
-    }
-    if (IsGrabbing()) {
-        std::cerr << "[Basler:" << cfg.name << "] Configure: stop grabbing first\n";
-        return false;
-    }
+    if (grab_thread_id_ == std::this_thread::get_id()) return Fail("configure: called from the frame callback");
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return Fail("configure: camera not open");
+    if (grabbing_) return Fail("configure: stop grabbing first");
 
     config_ = cfg;
     const char* tag = config_.name.c_str();
@@ -184,9 +259,12 @@ bool BaslerCamera::Configure(const CameraConfig& cfg) {
 
         // --- Format -----------------------------------------------------
         if (!SetEnum(nm, "PixelFormat", cfg.pixel_format.c_str())) {
-            std::cerr << "[Basler:" << tag << "] pixel format " << cfg.pixel_format
-                      << " not supported, keeping current\n";
+            LOG_WARN("camera") << tag << ": pixel format " << cfg.pixel_format
+                               << " not supported, keeping current";
         }
+        // Frames are labelled with this, so record what is really in use.
+        Pylon::CEnumParameter format(nm, "PixelFormat");
+        if (format.IsReadable()) config_.pixel_format = format.GetValue().c_str();
 
         // --- Binning (changes the max ROI, so before the ROI) -------------
         SetEnum(nm, "BinningSelector", "Sensor");
@@ -211,6 +289,8 @@ bool BaslerCamera::Configure(const CameraConfig& cfg) {
         config_.roi.height = static_cast<int>(h);
         config_.roi.offset_x = static_cast<int>(GetInt(nm, "OffsetX"));
         config_.roi.offset_y = static_cast<int>(GetInt(nm, "OffsetY"));
+
+        ReadLimits(nm, limits_);
 
         // --- Exposure / gain ---------------------------------------------
         SetEnum(nm, "ExposureMode", "Timed");
@@ -248,7 +328,7 @@ bool BaslerCamera::Configure(const CameraConfig& cfg) {
             const std::string src =
                 cfg.trigger == TriggerMode::Software ? "Software" : cfg.trigger_line;
             if (!SetEnum(nm, "TriggerSource", src.c_str())) {
-                std::cerr << "[Basler:" << tag << "] trigger source " << src << " rejected\n";
+                LOG_WARN("camera") << tag << ": trigger source " << src << " rejected";
             }
             if (cfg.trigger == TriggerMode::Hardware) {
                 SetEnum(nm, "TriggerActivation", cfg.trigger_activation.c_str());
@@ -260,77 +340,91 @@ bool BaslerCamera::Configure(const CameraConfig& cfg) {
             SetEnum(nm, "LineSelector", cfg.strobe_line.c_str());
             SetEnum(nm, "LineMode", "Output");
             if (!SetEnum(nm, "LineSource", "ExposureActive")) {
-                std::cerr << "[Basler:" << tag << "] could not route ExposureActive to "
-                          << cfg.strobe_line << "\n";
+                LOG_WARN("camera") << tag << ": could not route ExposureActive to " << cfg.strobe_line;
             }
         }
 
         // --- Anything else ----------------------------------------------
         for (const auto& [name, value] : cfg.extra_params) {
             if (!SetParameter(name, value)) {
-                std::cerr << "[Basler:" << tag << "] could not set " << name << "=" << value << "\n";
+                LOG_WARN("camera") << tag << ": could not set " << name << "=" << value;
             }
         }
 
         impl_->camera.MaxNumBuffer.SetValue(cfg.buffer_count);
 
-        std::cout << "[Basler:" << tag << "] " << GetInt(nm, "Width") << "x"
+        LOG_INFO("camera") << tag << ": " << GetInt(nm, "Width") << "x"
                   << GetInt(nm, "Height") << " @ (" << GetInt(nm, "OffsetX") << ","
                   << GetInt(nm, "OffsetY") << ") bin " << cfg.binning_h << "x" << cfg.binning_v
                   << ", exposure " << GetFloat(nm, {"ExposureTime", "ExposureTimeAbs"})
                   << " us, trigger " << ToString(cfg.trigger) << ", max "
-                  << ResultingFrameRate() << " fps\n";
+                  << ResultingFrameRate() << " fps";
         return true;
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << tag << "] configure failed: " << e.GetDescription() << "\n";
-        return false;
+        return Fail(std::string("configure failed: ") + e.GetDescription());
     }
 }
 
 bool BaslerCamera::Start(FrameCallback callback) {
-    if (!IsOpen() || IsGrabbing()) return false;
+    if (grab_thread_id_ == std::this_thread::get_id()) return false;
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
+    if (!open_ || grabbing_) return false;
+    Stop();  // a loop that ended by itself still has to be joined
+    std::lock_guard<std::recursive_mutex> lock(device_);
     callback_ = std::move(callback);
     try {
         impl_->camera.StartGrabbing(config_.latest_image_only
                                         ? Pylon::GrabStrategy_LatestImageOnly
                                         : Pylon::GrabStrategy_OneByOne);
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] start failed: " << e.GetDescription() << "\n";
-        return false;
+        return Fail(std::string("start failed: ") + e.GetDescription());
     }
+    stop_requested_ = false;
     grabbing_ = true;
-    grab_thread_ = std::thread(&BaslerCamera::GrabLoop, this);
+    grab_thread_ = std::thread(&BaslerCamera::GrabLoop, this, config_.name, config_.pixel_format);
     return true;
 }
 
 void BaslerCamera::Stop() {
-    grabbing_ = false;
-    if (grab_thread_.joinable()) {
-        if (grab_thread_.get_id() == std::this_thread::get_id()) grab_thread_.detach();
-        else grab_thread_.join();
-    }
+    stop_requested_ = true;
+    if (grab_thread_id_ == std::this_thread::get_id()) return;  // cannot join itself
+    std::lock_guard<std::recursive_mutex> life(lifecycle_);
+    stop_requested_ = true;
+    if (!grab_thread_.joinable()) return;
+    grab_thread_.join();
+    std::lock_guard<std::recursive_mutex> lock(device_);
     try {
         if (impl_->camera.IsGrabbing()) impl_->camera.StopGrabbing();
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] stop: " << e.GetDescription() << "\n";
+        LOG_WARN("camera") << config_.name << ": stop: " << e.GetDescription();
     }
 }
 
-void BaslerCamera::GrabLoop() {
+// Gets its own copies of the config strings: config_ may change meanwhile.
+void BaslerCamera::GrabLoop(std::string name, std::string pixel_format) {
+    using clock = std::chrono::steady_clock;
+    grab_thread_id_ = std::this_thread::get_id();
     Pylon::CGrabResultPtr result;
-    while (grabbing_) {
+    // Errors can come at frame rate; log at most one a second.
+    uint64_t errors = 0;
+    clock::time_point last_error_log{};
+    auto report = [&](const std::string& what) {
+        ++errors;
+        const auto now = clock::now();
+        if (now - last_error_log < std::chrono::seconds(1)) return;
+        last_error_log = now;
+        Fail(what + " (" + std::to_string(errors) + " since start)");
+    };
+    while (!stop_requested_) {
         try {
             if (!impl_->camera.RetrieveResult(100, result, Pylon::TimeoutHandling_Return)) {
-                if (impl_->camera.IsCameraDeviceRemoved()) {
-                    std::cerr << "[Basler:" << config_.name << "] camera removed\n";
-                    grabbing_ = false;
-                }
+                if (impl_->camera.IsCameraDeviceRemoved()) { removed_ = true; break; }
+                if (!impl_->camera.IsGrabbing()) { Fail("grabbing ended unexpectedly"); break; }
                 continue;
             }
             if (!result->GrabSucceeded()) {
-                std::cerr << "[Basler:" << config_.name << "] grab error "
-                          << result->GetErrorCode() << ": "
-                          << result->GetErrorDescription() << "\n";
+                report("grab error " + std::to_string(result->GetErrorCode()) + ": " +
+                       result->GetErrorDescription().c_str());
                 continue;
             }
 
@@ -342,26 +436,34 @@ void BaslerCamera::GrabLoop() {
             f.offset_x = static_cast<int>(result->GetOffsetX());
             f.offset_y = static_cast<int>(result->GetOffsetY());
             if (!result->GetStride(f.stride)) f.stride = f.height ? f.size / f.height : 0;
-            f.pixel_format = config_.pixel_format;
+            f.pixel_format = pixel_format;
             f.device_timestamp = result->GetTimeStamp();
-            f.frame_number = static_cast<uint64_t>(result->GetImageNumber());
+            // The camera's own counter shows frames lost on the way. pylon's
+            // GetImageNumber() only counts what was retrieved: never a gap.
+            const uint64_t block = result->GetBlockID();
+            f.frame_number = block != UINT64_MAX ? block : static_cast<uint64_t>(result->GetImageNumber());
             f.host_time = std::chrono::steady_clock::now();
-            f.camera_name = config_.name;
+            f.camera_name = name;
             // Zero-copy: the pylon buffer goes back to the pool when the
             // last copy of this Frame is dropped.
-            f.owner = std::make_shared<Pylon::CGrabResultPtr>(result);
+            f.owner = ledger_.Track(std::make_shared<HeldResult>(HeldResult{impl_->session, result}));
             result.Release();
 
             if (callback_) callback_(f);
         } catch (const Pylon::GenericException& e) {
-            std::cerr << "[Basler:" << config_.name << "] grab loop: " << e.GetDescription() << "\n";
-            if (impl_->camera.IsCameraDeviceRemoved()) grabbing_ = false;
+            report(std::string("grab loop: ") + e.GetDescription());
+            if (impl_->camera.IsCameraDeviceRemoved()) { removed_ = true; break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));  // do not spin on a dead device
         }
     }
+    result.Release();
+    grabbing_ = false;
+    grab_thread_id_ = std::thread::id();
 }
 
 bool BaslerCamera::SetRoiOffset(int offset_x, int offset_y) {
-    if (!IsOpen()) return false;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return false;
     try {
         auto& nm = impl_->camera.GetNodeMap();
         const bool ok = SetInt(nm, {"OffsetX"}, offset_x) & SetInt(nm, {"OffsetY"}, offset_y);
@@ -371,26 +473,54 @@ bool BaslerCamera::SetRoiOffset(int offset_x, int offset_y) {
         }
         return ok;
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] offset: " << e.GetDescription() << "\n";
-        return false;
+        return Fail(std::string("offset: ") + e.GetDescription());
     }
 }
 
 bool BaslerCamera::SetExposure(double exposure_us) {
-    if (!IsOpen()) return false;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return false;
     try {
         auto& nm = impl_->camera.GetNodeMap();
         if (!SetFloat(nm, {"ExposureTime", "ExposureTimeAbs"}, exposure_us)) return false;
         config_.exposure_us = exposure_us;
         return true;
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] exposure: " << e.GetDescription() << "\n";
-        return false;
+        return Fail(std::string("exposure: ") + e.GetDescription());
     }
 }
 
+bool BaslerCamera::SetGain(double gain_db) {
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return false;
+    try {
+        auto& nm = impl_->camera.GetNodeMap();
+        SetEnum(nm, "GainAuto", "Off");
+        if (!SetFloat(nm, {"Gain"}, gain_db)) return false;
+        config_.gain_db = gain_db;
+        return true;
+    } catch (const Pylon::GenericException& e) {
+        return Fail(std::string("gain: ") + e.GetDescription());
+    }
+}
+
+CameraReadings BaslerCamera::Readings() const {
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    CameraReadings r;
+    if (!open_) return r;
+    try {
+        auto& nm = impl_->camera.GetNodeMap();
+        r.exposure_us = GetFloat(nm, {"ExposureTime", "ExposureTimeAbs"});
+        r.gain_db = GetFloat(nm, {"Gain"});
+        r.max_fps = GetFloat(nm, {"ResultingFrameRate", "ResultingFrameRateAbs"});
+    } catch (const Pylon::GenericException&) {  // e.g. just unplugged
+    }
+    return r;
+}
+
 bool BaslerCamera::SoftwareTrigger() {
-    if (!IsGrabbing()) return false;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_ || !grabbing_) return false;
     try {
         if (!impl_->camera.WaitForFrameTriggerReady(100, Pylon::TimeoutHandling_Return)) {
             return false;
@@ -398,18 +528,19 @@ bool BaslerCamera::SoftwareTrigger() {
         impl_->camera.ExecuteSoftwareTrigger();
         return true;
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] trigger: " << e.GetDescription() << "\n";
-        return false;
+        return Fail(std::string("trigger: ") + e.GetDescription());
     }
 }
 
 CameraInfo BaslerCamera::info() const {
-    if (!impl_->camera.IsPylonDeviceAttached()) return {};
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return {};
     return ToInfo(impl_->camera.GetDeviceInfo());
 }
 
 double BaslerCamera::ResultingFrameRate() const {
-    if (!IsOpen()) return 0.0;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return 0.0;
     try {
         return GetFloat(impl_->camera.GetNodeMap(), {"ResultingFrameRate", "ResultingFrameRateAbs"});
     } catch (const Pylon::GenericException&) {
@@ -418,34 +549,37 @@ double BaslerCamera::ResultingFrameRate() const {
 }
 
 int BaslerCamera::SensorWidth() const {
-    if (!IsOpen()) return 0;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return 0;
     try {
         return static_cast<int>(Pylon::CIntegerParameter(impl_->camera.GetNodeMap(), "WidthMax").GetValueOrDefault(0));
     } catch (const Pylon::GenericException&) { return 0; }
 }
 
 int BaslerCamera::SensorHeight() const {
-    if (!IsOpen()) return 0;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return 0;
     try {
         return static_cast<int>(Pylon::CIntegerParameter(impl_->camera.GetNodeMap(), "HeightMax").GetValueOrDefault(0));
     } catch (const Pylon::GenericException&) { return 0; }
 }
 
 bool BaslerCamera::SetParameter(const std::string& name, const std::string& value) {
-    if (!IsOpen()) return false;
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return false;
     try {
         Pylon::CParameter p(impl_->camera.GetNodeMap(), name.c_str());
         if (!p.IsWritable()) return false;
         p.FromString(value.c_str());
         return true;
     } catch (const Pylon::GenericException& e) {
-        std::cerr << "[Basler:" << config_.name << "] " << name << ": " << e.GetDescription() << "\n";
-        return false;
+        return Fail(name + ": " + e.GetDescription());
     }
 }
 
 std::string BaslerCamera::GetParameter(const std::string& name) const {
-    if (!IsOpen()) return {};
+    std::lock_guard<std::recursive_mutex> lock(device_);
+    if (!open_) return {};
     try {
         Pylon::CParameter p(impl_->camera.GetNodeMap(), name.c_str());
         return p.IsReadable() ? std::string(p.ToString().c_str()) : std::string();
@@ -459,32 +593,37 @@ std::string BaslerCamera::GetParameter(const std::string& name) const {
 // Stub: built without the pylon SDK.
 // =====================================================================
 
-namespace {
-bool Unavailable(const std::string& name) {
-    std::cerr << "[Basler:" << name << "] built without pylon SDK - install pylon "
-              << "and re-run cmake to enable Basler cameras\n";
-    return false;
-}
-}  // namespace
+PylonSession::PylonSession() {}
+PylonSession::~PylonSession() {}
 
 struct BaslerCamera::Impl {};
 
 bool BaslerCamera::Available() { return false; }
-std::vector<CameraInfo> BaslerCamera::ListDevices() { return {}; }
+std::vector<CameraInfo> BaslerCamera::ListDevices(bool) { return {}; }
 
 BaslerCamera::BaslerCamera(CameraConfig config)
     : impl_(std::make_unique<Impl>()), config_(std::move(config)) {}
 BaslerCamera::~BaslerCamera() = default;
 
-bool BaslerCamera::Open() { return Unavailable(config_.name); }
+bool BaslerCamera::Fail(const std::string& what) const {
+    LOG_WARN("camera") << what;
+    last_error_ = what;
+    return false;
+}
+bool BaslerCamera::Open() { return Fail("built without the pylon SDK"); }
 void BaslerCamera::Close() {}
-bool BaslerCamera::IsOpen() const { return false; }
-bool BaslerCamera::Configure(const CameraConfig& c) { config_ = c; return Unavailable(c.name); }
-bool BaslerCamera::Start(FrameCallback) { return Unavailable(config_.name); }
+bool BaslerCamera::IsRemoved() const { return false; }
+std::string BaslerCamera::last_error() const { return last_error_; }
+CameraConfig BaslerCamera::config() const { return config_; }
+CameraLimits BaslerCamera::limits() const { return {}; }
+CameraReadings BaslerCamera::Readings() const { return {}; }
+bool BaslerCamera::Configure(const CameraConfig& c) { config_ = c; return false; }
+bool BaslerCamera::Start(FrameCallback) { return false; }
 void BaslerCamera::Stop() {}
-void BaslerCamera::GrabLoop() {}
+void BaslerCamera::GrabLoop(std::string, std::string) {}
 bool BaslerCamera::SetRoiOffset(int, int) { return false; }
 bool BaslerCamera::SetExposure(double) { return false; }
+bool BaslerCamera::SetGain(double) { return false; }
 bool BaslerCamera::SoftwareTrigger() { return false; }
 CameraInfo BaslerCamera::info() const { return {}; }
 double BaslerCamera::ResultingFrameRate() const { return 0.0; }

@@ -1,0 +1,22 @@
+# Development: simulated motors and cameras on port 8081. No root needed, and
+# it never touches the hardware, so it can run next to the real service.
+
+service:
+  name: turret (dev)
+  loan_socket: ../build/dev/loan.sock
+  state_dir: ../build/dev/state
+
+motion:
+  driver: sim
+
+input:
+  ps4_enabled: false    # the controller belongs to the real service
+
+cameras:
+  driver: sim
+  sim_count: 1          # 0, 1 or 2
+  snapshot_dir: ../build/dev/snapshots
+
+web:
+  port: 8081
+  root: ../web

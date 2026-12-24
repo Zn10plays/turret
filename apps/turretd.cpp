@@ -1,0 +1,181 @@
+// The turret service: wires the modules together and waits to be stopped.
+// Everything interesting lives in the modules; see docs/architecture.md.
+//
+//   turretd --config config/dev.yaml      simulated, no root, port 8081
+//   turretd --config FILE --check         validate the config and exit
+//
+// Nothing here is needed for the turret to start: motors, cameras, controller
+// and network may all be missing and are picked up when they appear. Only a
+// bad config, a second instance or a taken web port stop it.
+
+#include <signal.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "turret/camera/camera_manager.h"
+#include "turret/core/commands.h"
+#include "turret/core/config.h"
+#include "turret/core/loan_broker.h"
+#include "turret/core/log.h"
+#include "turret/core/network_nm.h"
+#include "turret/core/sd_notify.h"
+#include "turret/core/state.h"
+#include "turret/input/ps4_source.h"
+#include "turret/input/web_source.h"
+#include "turret/motion/motion_controller.h"
+#include "turret/web/server.h"
+
+#ifndef TURRET_VERSION
+#define TURRET_VERSION "unknown"
+#endif
+
+using namespace turret;
+
+namespace {
+
+// Opening the pi3hat and motors may hold the motion thread for a moment.
+constexpr auto kMotionStuck = std::chrono::seconds(5);
+
+int Usage(int code) {
+    (code ? std::cerr : std::cout) << "usage: turretd --config FILE [--check] | --version\n";
+    return code;
+}
+
+int Run(const Config& cfg) {
+    // Block the stop signals before any thread exists, so only the main
+    // thread's sigtimedwait() below ever sees them.
+    sigset_t stop_signals;
+    sigemptyset(&stop_signals);
+    sigaddset(&stop_signals, SIGINT);
+    sigaddset(&stop_signals, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
+    signal(SIGPIPE, SIG_IGN);
+
+    LOG_INFO("turretd") << cfg.service.name << " " << TURRET_VERSION << " starting";
+
+    // Order matters: things are destroyed in reverse, users before what they use.
+    StateStore state;
+    MotionCommandQueue commands;
+    WebSource web_source(cfg.motion.teleop, std::chrono::milliseconds(cfg.input.web_jog_timeout_ms));
+    camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state);
+
+    std::unique_ptr<Ps4Source> ps4;
+    if (cfg.input.ps4_enabled) {
+        Ps4Callbacks cb{
+            [&] { cameras.SetStreaming(!state.Get().vision.want_streaming); },
+            [&](int dx, int dy) { cameras.NudgeRoi(dx, dy); },
+            [&] {
+                std::string msg;
+                if (!cameras.RequestSnapshot(&msg)) LOG_WARN("ps4") << "snapshot: " << msg;
+            }};
+        ps4 = std::make_unique<Ps4Source>(cfg.motion.teleop, commands, state, cb);
+    }
+
+    // Who may move the gimbal, highest priority first. A tracker goes last.
+    std::vector<ControlSource*> sources;
+    if (ps4) sources.push_back(ps4.get());
+    sources.push_back(&web_source);
+    MotionController motion(cfg.motion, [&] { return OpenMotorBus(cfg.motion.driver); }, state,
+                            commands, sources);
+
+    // First of all to start: it is also the check for a second instance, which
+    // must not get as far as touching the hardware.
+    std::unique_ptr<LoanBroker> broker;
+    if (!cfg.service.loan_socket.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(cfg.service.loan_socket).parent_path(), ec);
+        LoanBroker::Options o;
+        o.socket_path = cfg.service.loan_socket;
+        // sudo members are root-equivalent already, so this gives nothing away.
+        if (geteuid() == 0) o.group = "sudo";
+        broker = std::make_unique<LoanBroker>(o, std::vector<Loanable*>{&motion, &cameras});
+        std::string error;
+        if (!broker->Start(&error)) {
+            LOG_ERROR("turretd") << error;
+            return 1;
+        }
+    }
+
+    NmOptions nm;
+    nm.control = cfg.service.network_control;
+    NmNetwork network(nm);
+
+    web::ServerDeps deps;
+    deps.state = &state;
+    deps.motion = &commands;
+    deps.source = &web_source;
+    deps.cameras = &cameras;
+    deps.video = &cameras;
+    deps.network = &network;
+    deps.service_name = cfg.service.name;
+    deps.snapshot_dir = cfg.cameras.snapshot_dir;
+    deps.version = TURRET_VERSION;
+    web::Server server(cfg.web, deps);
+    if (cfg.web.enabled) {
+        std::string error;
+        if (!server.Start(&error)) {
+            LOG_ERROR("turretd") << error;
+            return 1;
+        }
+    }
+
+    motion.Start();
+    if (ps4) ps4->Start();
+    cameras.Start();
+
+    LOG_INFO("turretd") << "ready; motors stay off until armed";
+    SdNotify("READY=1");
+    const int watchdog_ms = SdWatchdogMs();
+    const int tick_ms = watchdog_ms > 0 ? std::clamp(watchdog_ms / 3, 100, 1000) : 1000;
+    const timespec tick{tick_ms / 1000, (tick_ms % 1000) * 1000000L};
+    int sig;
+    while ((sig = sigtimedwait(&stop_signals, nullptr, &tick)) < 0) {
+        // Not feeding the watchdog makes systemd restart us; the motors have
+        // stopped by themselves long before (moteus watchdog).
+        if (state.MotionAge() < kMotionStuck) SdNotify("WATCHDOG=1");
+    }
+
+    LOG_INFO("turretd") << "stopping (" << strsignal(sig) << ")";
+    SdNotify("STOPPING=1");
+    commands.Push({MotionCommand::Type::Disarm, SourceId::None, 0, 0});
+    server.Stop();
+    if (broker) broker->Stop();
+    motion.Stop();
+    if (ps4) ps4->Stop();
+    cameras.Stop();
+    LOG_INFO("turretd") << "stopped";
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string config_path;
+    bool check = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--config" && i + 1 < argc) config_path = argv[++i];
+        else if (a == "--check") check = true;
+        else if (a == "--version") { std::cout << TURRET_VERSION << "\n"; return 0; }
+        else if (a == "--help" || a == "-h") return Usage(0);
+        else return Usage(2);
+    }
+    if (config_path.empty()) return Usage(2);
+
+    try {
+        const Config cfg = LoadConfig(config_path);
+        if (check) { std::cout << config_path << " is valid\n"; return 0; }
+        return Run(cfg);
+    } catch (const std::exception& e) {
+        std::cerr << "turretd: " << e.what() << "\n";
+        return 1;
+    }
+}
