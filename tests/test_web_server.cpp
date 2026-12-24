@@ -402,6 +402,9 @@ TEST_CASE("static files") {
                           "frame-ancestors 'none'", "default-src 'self'", "Content-Length: 20", "ws://127.0.0.1:"})
         CHECK(index.Has(h));
     CHECK(Get(rig, "/index.html?v=2").status == 200);
+    // Older Safari needs ws: spelled out; CSP cannot name an IPv6 host.
+    CHECK(index.Has("connect-src 'self' ws://" + rig.Host() + ";"));
+    CHECK(Request(rig, "GET", "/", "", "[::1]:8080").Has("connect-src 'self' ws:;"));
     CHECK(Get(rig, "/js/app.js").Has("Content-Type: text/javascript"));
     CHECK(Get(rig, "/%6as/app.js").status == 200);
     CHECK(Get(rig, "/inside.html").status == 200);
