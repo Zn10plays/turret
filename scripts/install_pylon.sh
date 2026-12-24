@@ -6,7 +6,7 @@
 #      Either the Debian bundle (*_debs.tar.gz / *.deb) or the setup tar.gz works.
 #   2. sudo ./scripts/install_pylon.sh ~/Downloads/<the file you downloaded>
 #   3. Reboot (needed once for the USB memory kernel setting), then rebuild:
-#      cd build && cmake .. && make -j3
+#      scripts/dev_build.sh
 #
 # Safe to re-run. What it does:
 #   * installs pylon (to /opt/pylon)
@@ -109,5 +109,5 @@ echo "==> Done."
 cat /opt/pylon/share/pylon/version.txt 2>/dev/null || ls /opt/pylon
 echo "usbfs_memory_mb is now $(cat /sys/module/usbcore/parameters/usbfs_memory_mb)"
 echo
-echo "Next:  cd build && cmake .. && make -j3      (look for 'Basler pylon support: ON')"
+echo "Next:  scripts/dev_build.sh      (look for 'Basler pylon support: ON')"
 echo "       ./build/camera_probe                  (should list the acA2000-165um)"

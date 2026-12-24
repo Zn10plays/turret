@@ -7,22 +7,35 @@ the UT header on the pi is mapped to (from top to bottom, where top is twords th
 * DIR (ALWAYS NEED TO BE LOW) 
 
 
-# Gimbal software
+# Turret
 
-Developer docs: **[docs/README.md](docs/README.md)**. They cover architecture,
-gimbal control and tuning, cameras, and how to extend the code.
+A two-axis camera gimbal (yaw and pitch) with Basler cameras, run by one
+service, `turretd`. You drive it from a web page, a PS4 controller, or both.
+Nothing has to be plugged in for it to start, and the motors stay off until
+somebody arms them.
 
+**Try it without hardware** (simulated motors and camera, no root):
 ```bash
-cd build && cmake .. && make -j3
-sudo ./turret            # pi3hat + pigpio need root; pigpiod must NOT be running
+scripts/dev_build.sh
+build/apps/turretd --config config/dev.yaml     # http://<pi-address>:8081
 ```
 
-Controls: left stick up/down = pitch, right stick left/right = yaw, L1 = fine,
-Cross = arm, Circle = disarm, Triangle = home, L2 = main camera (armed only), Square = Basler
-camera on/off, D-pad = move camera ROI, R1 = snapshot, Options = quit.
+**Install it on the turret** (starts at boot): [docs/deployment.md](docs/deployment.md).
+Before the first arming, do the [first power-up checks](docs/gimbal.md#first-power-up).
 
-Browser view while running: `http://<pi-address>:8080/`
-(e.g. http://192.168.1.164:8080/). Snapshots go to `snapshots/`.
+| | Web page | PS4 |
+|---|---|---|
+| Stop the motors | STOP, Space, Esc | Circle or Options |
+| Arm | hold the Arm button | Cross |
+| Move | on-screen sticks, arrows/WASD | left stick = pitch, right stick = yaw |
+| Slow | Fine switch | hold L1 |
+| Go to 0, 0 | Home | Triangle |
+| Cameras on/off | switch | Square |
+| Move the ROI | drag it | D-pad |
+| Snapshot | button | R1 |
 
-Basler cameras need pylon: see [docs/cameras.md](docs/cameras.md#installing-pylon)
-(`sudo ./scripts/install_pylon.sh <download>`).
+The PWM output on the UT header is not driven by this software: nothing is
+connected to it. See [docs/gimbal.md](docs/gimbal.md#the-pwm-header) before
+connecting anything.
+
+All documentation: [docs/README.md](docs/README.md)

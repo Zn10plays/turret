@@ -1,104 +1,72 @@
 # Architecture
 
-## Components
-
 ```
-                 ┌─────────────────────────────────────────────┐
-  PS4 (BT) ────► │ PS4Controller        (own thread, evdev)    │
-                 │  buttons -> callbacks set request flags     │
-                 │  sticks  -> atomic values                   │
-                 └───────────────┬─────────────────────────────┘
-                                 │ polled every cycle
-                 ┌───────────────▼─────────────────────────────┐
-                 │ main loop (main.cpp, 200 Hz)                │
-                 │  1. handle request flags (arm, home, ...)   │
-                 │  2. sticks -> velocity      (teleop.h)      │
-                 │  3. gimbal.SetVelocity(); gimbal.Update()   │
-                 │  4. status line (10 Hz)                     │
-                 └──────┬──────────────────────┬───────────────┘
-                        │                      │
-          ┌─────────────▼──────────┐   ┌───────▼──────────────────┐
-          │ Gimbal                 │   │ Vision (optional)        │
-          │  modes, soft limits,   │   │  StereoRig (2 cameras)   │
-          │  safety trips          │   │  or 1 Camera (mono)      │
-          │  pi3hat CAN-FD 1 + 2   │   │  grab thread(s)->callback│
-          └──────┬─────────┬───────┘   └──────────────────────────┘
-                 │         │
-          moteus id 2  moteus id 1            MainCamera: pigpio PWM on GPIO13
-           CAN bus 2    CAN bus 1             set by the loop from L2, armed only
-             (yaw)       (pitch)
+ PS4 ──► Ps4Source ─┐ velocities        ┌─► MotorBus ─► moteus (pi3hat) or simulator
+ page ─► WebSource ─┼─► Arbiter ─► Gimbal
+ (tracker) ─────────┘   └── MotionController, 200 Hz ──┘
+   │                          ▲
+   └── MotionCommandQueue ────┘   arm, disarm, home, goto
+
+ cameras ─► CameraManager ─► FrameHub ─► video, snapshots, (tracker)
+                 ▲
+ page ─► web::Server ── reads StateStore, which every module publishes to
 ```
 
-## Threads and ownership
+`apps/turretd.cpp` only connects these. Modules know nothing of each other
+apart from:
 
-| Thread | Runs | Touches |
+- **`StateStore`** (`core/state.h`): each module publishes its own part, anyone
+  can read a copy.
+- **`MotionCommandQueue`** (`core/commands.h`): one-shot requests to the motors.
+- **`ControlSource`** (`input/control_source.h`): anything that can move the gimbal.
+- **`CameraService`, `VideoFeed`** (`camera/camera_service.h`): what others may ask
+  of the cameras.
+- **`Loanable`** (`core/loanable.h`): hardware that can be lent to another program.
+
+## On and off
+
+| State | Meaning | Leaves it |
 |---|---|---|
-| main | the control loop | **owns** `Gimbal` and `Vision`, so it is the only caller of them |
-| controller | `PS4Controller::loop` | writes atomic stick/button values and runs callbacks |
-| camera grab ×2 | `BaslerCamera::GrabLoop` | delivers frames to `StereoRig::OnFrame` |
-| web view | `WebView` accept + encode + one per browser | gets throttled frame copies through `Publish()` (called from the frame hooks); status JSON set by the main loop |
-| snapshot writer | `SnapshotWriter::Worker` | writes PNGs queued by the frame hooks |
-| pi3hat SPI | inside the moteus transport | talks to the hat. You never call it directly |
+| `unavailable` | pi3hat or a motor doesn't answer; retried every 2 s | by itself |
+| `safe` | motors found, not powered | Arm |
+| `armed` | holding or moving | Disarm, a trip, nobody in control for 5 s |
+| `fault` | tripped; the reason is shown | Arm, or Disarm |
+| `on_loan` | lent to another program | when that program ends |
 
-Rules that keep this safe:
+- It always starts disarmed and never arms by itself. Commands that can't be
+  carried out are dropped, not remembered.
+- Disarm is accepted from anyone. Everything else needs a connected source.
 
-- **`Gimbal` is not thread-safe.** Only the main loop calls it. Controller
-  callbacks never touch the gimbal. They set `std::atomic<bool>` request flags
-  (`req_arm`, `req_home`, …), and the loop acts on those flags at the start of
-  the next cycle.
-- Stick values are `std::atomic<float>`, so the loop can read them at any time.
-- `MainCamera` is driven only by the main loop: each cycle it follows L2 while
-  armed, and is 0 while disarmed. So disarming or a safety trip turns it off.
-- Stereo callbacks run on a camera thread. Keep them short, or hand the frames
-  off to your own worker thread (see [cameras.md](cameras.md)).
+## Who is in control
 
-## The control cycle
+One source at a time. A higher-priority source (PS4, then browser, then tracker)
+takes over by moving, and keeps the others out until 0.5 s after it stops. If the
+active source vanishes, the gimbal brakes and holds, then disarms after
+`lost_source_disarm_s`. After connecting or arming, a source must be at rest once
+before it counts, so a stick that is already held can't cause a jump.
 
-Every 5 ms (`Constants::Gimbal::CONTROL_RATE_HZ`):
+In the browser, one client holds control. Its jog messages expire after 300 ms.
 
-1. The loop converts sticks to velocities in rev/s: `StickToVelocity` in
-   `teleop.h`.
-2. `Gimbal::SetVelocity` stores them.
-3. `Gimbal::Update`:
-   - picks each axis's mode (Hold / Velocity / Goto) and applies the speed
-     cap and soft limits,
-   - builds one moteus position-mode frame per axis and sends both in a single
-     pi3hat cycle, then waits for the replies,
-   - decodes the replies into `AxisState` and runs the safety checks.
+## Threads
 
-Because every frame carries a 0.1 s watchdog timeout, moteus stops on its own
-if this loop stalls or the program dies.
+| Thread | Owner | Notes |
+|---|---|---|
+| motion | `MotionController` | the only one that touches `Gimbal` and the motors; real-time priority; must never block |
+| PS4 | `Ps4Source` | callbacks must return at once |
+| camera worker | `CameraManager` | every camera open, start and stop, however slow |
+| grab | one per camera | hands frames to the `FrameHub` |
+| subscribers | one each | newest frame only, so a slow one can't delay capture |
+| web io | `web::Server` | sockets and control messages; never blocks |
+| web workers | `web::Server` | files, cameras, network, video |
+| loans, network, log | `core` | |
 
-## Start-up and shutdown
+Rules: publish to the `StateStore` or push a command instead of calling another
+module's objects, and don't add anything that can wait to the motion thread.
 
-Start-up order in `main()`:
+## What stops the motors
 
-1. pigpio. Its signal handler is disabled so that we handle Ctrl-C ourselves.
-2. Main camera.
-3. Controller. The program exits if no controller is found.
-4. Gimbal: open the pi3hat, then `Initialize()`. This finds both motors and
-   records the start-up pose as zero.
-5. Basler cameras (`Vision::Open`). Stereo if both cameras are found, mono if
-   one is, skipped if none are found or pylon is missing.
-6. Bind the controller callbacks and start the controller thread.
-
-Shutdown (Options, Ctrl-C or controller disconnect) runs the same path every
-time:
-
-1. Disarm the gimbal and send final stop frames.
-2. Turn the main camera PWM off.
-3. Stop the controller and close the cameras.
-4. `gpioTerminate()`.
-
-## Build structure
-
-- `turret_camera` is a static library holding the camera interface, Basler and
-  stereo code. It depends only on threads, plus pylon if pylon is found.
-- `turret` is the executable. It links `turret_camera` with moteus, pi3hat and
-  pigpio.
-- `camera_probe` is the camera tool. It links only `turret_camera`.
-
-CMake looks for pylon itself (`find_package(pylon)`, falling back to the
-`pylon-config` script). If it finds pylon, `TURRET_HAVE_PYLON` is defined for
-`basler_camera.cpp`. Otherwise that file compiles to a stub that fails cleanly.
-moteus and pi3hat are downloaded by `FetchContent`.
+In order, each covering for the one before: the stick returns to zero or its
+messages stop; soft limits brake before the end of travel; a trip on a fault, lost
+replies (100 ms) or a position past the limit; the moteus watchdog, 100 ms after
+the last command, if the program or the Pi dies; systemd restarts a hung service,
+which comes back disarmed.

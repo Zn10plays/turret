@@ -1,70 +1,90 @@
 # Cameras
 
-There are three cameras on the gimbal:
+The service runs whatever is plugged in, and follows changes while running:
 
-| Camera | Code | Status |
-|---|---|---|
-| Main camera | `MainCamera` (`include/main_camera.h`): PWM on GPIO13 via pigpio, driven by L2 while armed | working |
-| Basler stereo pair | `Vision` → `StereoRig` / `BaslerCamera` (`include/camera/`) | right camera (acA2000-165um, s/n 21720592) connected; left not yet |
-| Mini camera | — | not implemented yet; see [extending.md](extending.md) |
-
-## Main camera
-
-The main camera takes a PWM value of 0–1, which is mapped to a duty cycle
-between `Constants::Trigger::MIN_DUTY` and `MAX_DUTY` at `DEFAULT_FREQ_HZ`. A
-value of 0 switches the output off. The DIR pin on the UT header must always be
-LOW, and `MainCamera::Initialize()` makes sure of that.
-
-## Viewing and snapshots
-
-**Browser view.** While `turret` is running, open `http://<pi-address>:8080/`
-from any machine on the same network. On this Pi that is
-`http://192.168.1.164:8080/` (Wi-Fi) or `http://192.168.50.2:8080/` (Ethernet).
-The page shows:
-
-- a live view of each connected camera, with a caption giving the camera
-  name, frame number and image size;
-- a status line: armed/safe, yaw and pitch, camera mode and frame rate, and the
-  last snapshot;
-- a **Snapshot** button.
-
-The view is a JPEG stream at `VIEW_MAX_FPS` (15 fps), scaled to at most
-`VIEW_MAX_WIDTH` (1024 px). The camera keeps running at full rate for
-processing. The stream only does work while a page is open, and it never
-holds camera buffers.
-
-To view the camera **without** the gimbal, controller or `sudo`, run
-`./build/camera_view` (options: `--roi 640x480 --exposure 1000 --port 8081`).
-This is useful for focusing and setting exposure. Only one program can use
-the camera at a time, so stop `turret` first.
-
-**Snapshots.** Press **R1** on the controller or the page's **Snapshot**
-button. The next full-resolution frame is saved untouched as a PNG in
-`snapshots/` in the project folder (`Constants::Stream::SNAPSHOT_DIR`). In
-stereo mode, both images of one synced pair are saved with the same
-timestamp. Files are named
-`YYYYmmdd-HHMMSS-mmm_<camera>_f<frame number>.png`. Mono8 is saved as 8-bit
-grey, Mono10/12 as 16-bit, and Bayer as the raw colour pattern. Saving
-happens on a background thread, so it never stalls the camera or the
-control loop. The camera must be streaming: it starts automatically
-(`AUTOSTART_CAMERA`), and Square toggles it.
-
-| Address | What |
+| Connected | Mode |
 |---|---|
-| `/` | the page |
-| `/stream/<camera>` | MJPEG stream (e.g. `/stream/right`), usable in VLC or other tools |
-| `/frame/<camera>` | latest single JPEG |
-| `/api/status` | JSON status |
-| `/api/snapshot` | request a snapshot |
+| nothing | none; the gimbal works normally |
+| one camera | mono |
+| two cameras | stereo pairs |
 
-Code: `include/stream/web_view.h` (server), `include/stream/snapshot_writer.h`,
-and `include/stream/frame_convert.h` (Frame ↔ OpenCV). The page has **no
-password**, so anyone on the network can view it and take snapshots. Run with
-`--no-web` to turn it off.
+- Roles go by serial number (`cameras.left_serial`, `right_serial`). A role without
+  one takes any unclaimed camera and remembers it, so replugging doesn't swap sides.
+- A camera that fails is retried after 2 s, then ever longer, up to 60 s. It must
+  deliver images on its own before it joins the other one, so it can't keep
+  interrupting it. The page shows the error.
+- Only USB cameras are looked for: searching for GigE cameras blocks for about
+  250 ms each time. `camera_probe` finds both.
+
+Code: `CameraManager` (`include/turret/camera/camera_manager.h`).
+
+## Using them
+
+Everything is on the page: on/off, presets, exposure, gain, frame rate limit, ROI,
+snapshots. Size and frame rate always apply to both cameras; ROI position, exposure
+and gain can differ. Presets in the config file can't be changed from the page;
+others are kept in `service.state_dir`.
+
+The page's video is a scaled JPEG stream (15 fps) that costs nothing while nobody
+watches. Snapshots are the next full-resolution frame, or synchronised pair, as
+lossless PNG, and are refused when the disk is nearly full.
+
+Only one program can use a camera at a time. To run `camera_probe` next to the
+service: `turretctl borrow cameras -- build/apps/camera_probe --sweep`.
+
+## Getting maximum frame rate
+
+On most sensors, frame rate is limited by:
+
+1. **ROI height.** Read-out time scales with the number of rows. Cutting the
+   height gives the biggest gain. Cutting the width helps much less, and only
+   if bandwidth is the bottleneck.
+2. **Exposure.** The frame period can never be shorter than the exposure. With
+   a 2 ms exposure, the ceiling is about 500 fps.
+3. **Link bandwidth.** USB3 tops out at about 350 MB/s, and GigE at about
+   110 MB/s. Use 8-bit formats, binning, or a smaller ROI.
+4. **Sensor mode.** Some models have `SensorReadoutMode=Fast`.
+
+`BaslerCamera::Configure` sets the frame rate as high as possible (unless you
+give `frame_rate_hz`) and lifts the throughput limit. It then logs what the
+camera reports as its maximum (`ResultingFrameRate`). To see what you actually
+get:
+
+```bash
+build/apps/camera_probe                                  # list cameras
+build/apps/camera_probe --index 0 --sweep                # max fps for ROI sizes from full down to 1/16
+build/apps/camera_probe --index 0 --roi 320x240 --exposure 500 --seconds 5   # measured fps
+```
+
+**Moving the ROI while streaming** (`SetRoiOffset` / `StereoRig::MoveRoi`)
+keeps the high frame rate of a small ROI while following a target across the
+sensor. The page's ROI editor and the D-pad do this.
+
+## Stereo sync
+
+| `cameras.sync` | Setup | Wiring |
+|---|---|---|
+| `auto` (default) | tries the cable; without pairs after 2 s both run freely, and the page says "not synced" | optional |
+| `cable` | left outputs ExposureActive on Line2 and triggers right on Line1 | left Line2 → right Line1, common ground; check the pinout, opto-isolated lines may need a pull-up |
+| `software` | the Pi triggers both | none; as exact as the Pi's timing |
+| `free` | no sync, frames paired by arrival | none; not for moving scenes |
+
+Frames are paired by arrival time, within half a frame period. Unpaired frames
+count as dropped.
+
+## Processing frames
+
+```cpp
+auto sub = cameras.Subscribe("name", [](const camera::FrameSet& f) {
+    // own thread; f.left / f.right, f.is_pair()
+}, /*max_fps=*/0);
+```
+Each subscriber only gets the newest frame, so a slow one skips frames and never
+delays capture. See [extending.md](extending.md#add-a-tracker-follow-the-moon).
 
 ## The `Camera` interface
 
-`include/camera/camera.h` defines a vendor-neutral interface. Anything that
+`include/turret/camera/camera.h` defines a vendor-neutral interface. Anything that
 implements it can be used on its own or inside a `StereoRig`.
 
 ```cpp
@@ -109,79 +129,25 @@ you need the pixels for longer, copy them out.
 example `{"SensorReadoutMode", "Fast"}` or `{"BslImmediateTriggerMode", "On"}`.
 From the command line, use `camera_probe --set Name=Value`.
 
-## Getting maximum frame rate
-
-On most sensors, frame rate is limited by:
-
-1. **ROI height.** Read-out time scales with the number of rows. Cutting the
-   height gives the biggest gain. Cutting the width helps much less, and only
-   if bandwidth is the bottleneck.
-2. **Exposure.** The frame period can never be shorter than the exposure. With
-   a 2 ms exposure, the ceiling is about 500 fps.
-3. **Link bandwidth.** USB3 tops out at about 350 MB/s, and GigE at about
-   110 MB/s. Use 8-bit formats, binning, or a smaller ROI.
-4. **Sensor mode.** Some models have `SensorReadoutMode=Fast`.
-
-`BaslerCamera::Configure` sets the frame rate as high as possible (unless you
-give `frame_rate_hz`) and lifts the throughput limit. It then logs what the
-camera reports as its maximum (`ResultingFrameRate`). To see what you actually
-get:
-
-```bash
-./camera_probe                                  # list cameras
-./camera_probe --index 0 --sweep                # max fps for ROI sizes from full down to 1/16
-./camera_probe --index 0 --roi 320x240 --exposure 500 --seconds 5   # measured fps
-```
-
-**Moving the ROI while streaming** (`SetRoiOffset` / `StereoRig::MoveRoi`)
-keeps the high frame rate of a small ROI while following a target across the
-sensor. The D-pad does this in `turret`.
-
-## Stereo (`StereoRig`)
-
-`StereoRig` owns two `Camera`s. It gives both the same pixel format, ROI and
-binning, sets up synchronisation, and pairs the left and right frames. Each
-pair is passed to your callback as a `StereoFrame`.
-
-| `StereoSync` | Setup | Wiring |
-|---|---|---|
-| `MasterSlave` (default) | left free-runs and outputs ExposureActive on `master_output_line` (Line2); right is triggered on `slave_input_line` (Line1) | left Line2 → right Line1, plus a common ground. Check your model's I/O pinout: opto-isolated lines may need a pull-up |
-| `External` | both cameras are triggered on `external_input_line` | an external pulse source to both cameras |
-| `Software` | the rig triggers both cameras from the host, at `software_trigger_hz` (0 means as fast as pairs complete) | none. Sync is only as good as host timing (sub-ms) |
-| `FreeRun` | no sync. Frames are paired by arrival time | none. For bring-up only |
-
-Pairing matches frames by host arrival time, within a tolerance that defaults
-to under half a frame period. Unmatched frames are counted in
-`stats().dropped_left/right`. If you see drops, check the sync wiring or lower
-the frame rate.
-
-```cpp
-auto rig = StereoRig::CreateBasler(config);
-rig->Open();
-rig->Start([](const StereoFrame& p) {
-    // p.left, p.right, p.skew_ms. Runs on a camera thread: keep it fast.
-});
-rig->MoveRoi(x, y);   // both cameras, live
-```
-
-In `turret`, the stereo callback is the `on_stereo` lambda in `main.cpp`. That
-is where stereo processing plugs in.
-
 ## Hardware
 
 | Role | Model | Serial | Notes |
 |---|---|---|---|
 | right | acA2000-165um (ace USB3, mono, CMV2000) | 21720592 | 2048×1088, up to 165 fps at full frame |
-| left | not connected yet | — | set `Constants::Stereo::LEFT_SERIAL` once known |
+| left | not connected yet | — | set `cameras.left_serial` once known |
 
-**Measured on this Pi 4** (pylon 26.11.2, `usbfs_memory_mb=1000`, one camera):
+**Measured on this Pi 4** with the old software (pylon 26.11.2, `usbfs_memory_mb=1000`, one camera):
 
-| ROI | Exposure | Max fps (camera) | Measured fps | Dropped |
-|---|---|---|---|---|
-| 2048×1088 (full) | 1 ms | 168.9 | 167.3 | 0 |
-| 1024×544 | 2 ms | 333.6 | — | — |
-| 640×480 | 1 ms | 376.8 | 374.1 | 0 |
-| 512×272 and smaller | 2 ms | 484.3 | — | — |
+| ROI | Exposure | Max fps (camera) | Measured fps |
+|---|---|---|---|
+| 2048×1088 (full) | 1 ms | 168.9 | 167.3 |
+| 1024×544 | 2 ms | 333.6 | — |
+| 640×480 | 1 ms | 376.8 | 374.1 |
+| 512×272 and smaller | 2 ms | 484.3 | — |
+
+The old software also reported 0 dropped frames, but it counted received images, so it
+could not have noticed a gap. The new code uses the camera's own frame number; measure
+again with `camera_probe` or the page.
 
 At 2 ms exposure, the rate tops out at about 484 fps for any ROI under
 roughly 512×272, because the exposure itself becomes the limit. Use a
@@ -193,28 +159,6 @@ or binning to keep both at high rates.
 
 Plug the camera into a **blue USB3 port**. Check that it linked at 5 Gbps:
 `cat /sys/bus/usb/devices/2-*/speed` should print `5000`.
-
-## One camera or two: `Vision`
-
-The stereo pair is being brought up one camera at a time. `Vision`
-(`include/camera/vision.h`) is what `turret` uses. At start-up it checks
-which cameras are connected:
-
-| Connected | Mode | What runs |
-|---|---|---|
-| left + right | `stereo` | `StereoRig`, with synced pairs → `on_stereo` callback |
-| one of them | `mono-right` / `mono-left` | that camera alone, free-running → `on_mono` callback |
-| none, or built without pylon | — | cameras disabled; the gimbal still works |
-
-Each role is chosen by serial from `Constants::Stereo`. A role with an empty
-serial takes any camera that the other role hasn't claimed. Right now
-`RIGHT_SERIAL = "21720592"` and `LEFT_SERIAL = ""`, so plugging in the second
-camera switches the app to stereo with no code change. Set `LEFT_SERIAL`
-afterwards to pin it down. The status line shows the mode, whether streaming
-is on, and the frame or pair rate. Square starts and stops streaming. The
-D-pad moves the ROI.
-
-Both processing hooks (`on_stereo`, `on_mono`) are in `main.cpp`.
 
 ## Installing pylon
 
@@ -235,10 +179,10 @@ Basler's site needs a browser: the download sits behind a licence page.
    script is safe to run again.
 3. Reboot once (for the boot setting), then rebuild and test:
    ```bash
-   cd build && cmake .. && make -j3      # look for "Basler pylon support: ON"
-   ./camera_probe                        # should list the acA2000-165um
-   ./camera_probe --serial 21720592 --sweep
-   ./camera_probe --serial 21720592 --roi 640x480 --exposure 1000 --seconds 5
+   scripts/dev_build.sh
+   build/apps/camera_probe               # should list the acA2000-165um
+   build/apps/camera_probe --serial 21720592 --sweep
+   build/apps/camera_probe --serial 21720592 --roi 640x480 --exposure 1000 --seconds 5
    ```
 
 For GigE cameras (if any are added later), enable jumbo frames on the NIC and

@@ -1,136 +1,86 @@
 # Extending the turret
 
-Each recipe below lists the files to touch and a minimal example. Read
-[architecture.md](architecture.md) first for the threading rule: **only the
-main loop calls `Gimbal` and `StereoRig`.**
+Read [architecture.md](architecture.md) first, mainly the thread rules.
 
-## Add or change a controller binding
+## Add a tracker (follow the moon)
 
-The bindings live in `main.cpp`, under "Controller bindings". Buttons expose
-`pressed` / `unpressed` callbacks and axes expose `changed`. All of them run on
-the controller thread.
-
-If the action touches the gimbal or the cameras, set a flag in the callback and
-act on it in the loop:
+A tracker is a `ControlSource` fed by camera frames. It runs next to the sticks,
+and limits, speed caps and disarm apply to it like to any other source.
 
 ```cpp
-// 1. near the other request flags
-std::atomic<bool> req_look_up{false};
+class MoonTracker : public ControlSource {
+public:
+    explicit MoonTracker(camera::CameraManager& cams)
+        : sub_(cams.Subscribe("tracker", [this](const camera::FrameSet& f) { OnFrame(f); })) {}
 
-// 2. binding (controller thread)
-controller.r1.pressed([&] { req_look_up = true; });
+    SourceId id() const override { return SourceId::Tracker; }
 
-// 3. in the loop, before gimbal->Update()
-if (req_look_up.exchange(false)) gimbal->SetTarget(gimbal->yaw().position, 0.25);
+    // Motion thread, 200 times a second: only read what OnFrame() left behind.
+    SourceInput Read(Clock::time_point now) override {
+        std::lock_guard<std::mutex> l(m_);
+        SourceInput in;
+        in.connected = enabled_;
+        if (enabled_ && now - seen_ < std::chrono::milliseconds(200)) {
+            in.yaw_vel = 0.5 * ex_;      // rev/s
+            in.pitch_vel = -0.5 * ey_;
+        }
+        return in;
+    }
+
+private:
+    // Own thread, newest frame only, so it may be slow.
+    void OnFrame(const camera::FrameSet& f);   // finds the moon, sets ex_, ey_, seen_
+
+    std::mutex m_;
+    bool enabled_ = false;
+    double ex_ = 0, ey_ = 0;
+    Clock::time_point seen_{};
+    std::unique_ptr<camera::Subscription> sub_;   // last: stops before the rest goes
+};
 ```
+Then in `apps/turretd.cpp`, create it after `cameras` and add it to the end of
+`sources`. Output zero for one cycle after arming, and always when the target is
+lost or old. `stream::FrameToMat(frame)` gives an OpenCV image without copying;
+clone it to keep it. To switch it on from the page, add a message to the web
+server (below).
 
-If the action touches nothing shared, such as a GPIO, you can do it directly in
-the callback. If it should depend on the armed state, do it in the loop
-instead, which is how L2 drives the main camera: the loop reads
-`controller.l2.value` each cycle and sends 0 while disarmed.
+## Add a motor driver
 
-Available inputs on `PS4Controller`:
+Implement `MotorBus` (`motion/motor_bus.h`), add it to `OpenMotorBus()` in
+`src/motion/motor_bus.cpp` and to the allowed `motion.driver` values in
+`src/core/config.cpp`. Throw `std::runtime_error` when the bus fails; the
+controller reopens it. It must not start threads that can throw.
 
-- face buttons: `cross`, `circle`, `square`, `triangle`
-- shoulders: `l1`, `r1`; analog triggers `l2` / `r2` (0–1)
-- stick clicks: `l3`, `r3`
-- `share`, `options`, `ps`
-- D-pad: `dpad_up/down/left/right`
-- sticks: `left_stick_x/y`, `right_stick_x/y` (−1 to 1, up is positive)
+## Add a camera type
 
-## Change how manual control feels
+Implement `Camera` (`camera/camera.h`) and a `CameraDriver`
+(`camera/camera_driver.h`) that lists and creates them, then add it to
+`MakeCameraDriver()` and to the allowed `cameras.driver` values. `SimCamera` is the
+shortest complete example. Stereo, presets, video and snapshots then work as is.
 
-Edit `Constants::Teleop`. To use a different stick or axis, change the two
-`StickToVelocity(...)` lines in the main loop. The shaping maths is in
-`include/teleop.h`. [gimbal.md](gimbal.md) has a tuning table.
+## Add a controller button
 
-## Add automatic control (for example, moon tracking)
+Buttons are handled in `src/input/ps4_source.cpp`. Something for the motors is
+pushed to the command queue; anything else is a callback in `Ps4Callbacks`, set in
+`apps/turretd.cpp`. Callbacks must return at once.
 
-The gimbal takes velocities and targets from any source and still applies the
-speed cap, soft limits and trips. A typical pattern:
+## Add a message or a value to the page
 
-1. Run detection in the stereo callback, or better, on a worker thread fed by
-   it. Publish the result through an atomic or a mutex-protected struct:
+1. Describe it in [api.md](api.md).
+2. Value: add it to the module's struct in `core/state.h`, publish it, and
+   serialise it in `StateJson()` (`src/web/messages.cpp`).
+3. Message: parse it in `ParseMessage()`, handle it in `src/web/server.cpp`.
+   Anything that may take time goes to a worker, not the io thread.
+4. Page: `web/js/`, and the fake server in `web/js/demo.js` so that `?demo` still
+   works.
 
-   ```cpp
-   struct TrackResult { std::atomic<bool> valid{false}; std::atomic<float> ex{0}, ey{0}; };
-   TrackResult track;   // ex/ey = target offset from image centre, -1..1
+## Add a setting
 
-   auto on_stereo = [&](const turret::camera::StereoFrame& p) {
-       auto [found, ex, ey] = FindMoon(p.left);     // your code
-       track.ex = ex; track.ey = ey; track.valid = found;
-   };
-   ```
+A field with its default in `core/config.h`, one line with its range in
+`src/core/config.cpp`, one row in [configuration.md](configuration.md).
 
-2. In the main loop, mix it with the sticks. Here the stick overrides the
-   tracker:
+## Add a test
 
-   ```cpp
-   bool manual = yaw_vel != 0.0 || pitch_vel != 0.0;
-   if (tracking_enabled && !manual && track.valid) {
-       yaw_vel = kTrackGain * track.ex;            // rev/s
-       pitch_vel = -kTrackGain * track.ey;
-   }
-   gimbal->SetVelocity(yaw_vel, pitch_vel);
-   ```
-
-3. Bind a button to toggle `tracking_enabled`, using the flag pattern above.
-
-For a larger controller, put it in its own `include/tracker.h` /
-`src/tracker.cpp`, add the `.cpp` to `add_executable(turret ...)` in
-`CMakeLists.txt`, and keep its output as a velocity in rev/s.
-
-## Add a new camera type (for example, the mini camera)
-
-1. Create `include/camera/mini_camera.h` and `src/camera/mini_camera.cpp` with
-   a class that implements `turret::camera::Camera`. The essentials:
-   - `Open`, `Close`, `IsOpen`, `Configure`, `config`;
-   - `Start(callback)` / `Stop` / `IsGrabbing`: run your own grab thread, fill
-     a `Frame` and call the callback. Set `Frame::owner` to whatever keeps the
-     pixel memory alive (for example a `std::shared_ptr<std::vector<uint8_t>>`);
-   - `SetRoiOffset`, `SetExposure`, `SoftwareTrigger`: return `false` if the
-     camera cannot do it;
-   - `info`, `ResultingFrameRate`, `SensorWidth`, `SensorHeight`.
-
-   Store the callback in the protected `callback_` member so that the default
-   `SetRoi()` can restart streaming.
-2. Add the `.cpp` to `add_library(turret_camera ...)` in `CMakeLists.txt`.
-   If it needs a vendor SDK, copy the optional-pylon pattern: detect it,
-   `target_compile_definitions(... TURRET_HAVE_X)`, and build a stub otherwise.
-3. Use it on its own, or in a rig:
-   `StereoRig(std::make_unique<MiniCamera>(...), std::make_unique<MiniCamera>(...), cfg)`.
-
-`StereoRig` only uses the interface, so it does not need any changes.
-
-## Use a camera feature that has no API
-
-Add it to `CameraConfig::extra_params` (`{"FeatureName", "value"}`). At
-runtime, call `BaslerCamera::SetParameter(name, value)` /
-`GetParameter(name)`. Any GenICam feature from the camera's documentation
-works.
-
-## Add a gimbal axis parameter or safety check
-
-- Add a constant in `Constants::Gimbal` and a field in `AxisConfig` or
-  `GimbalConfig` (`gimbal.h`), and copy one into the other in
-  `GimbalConfig::FromConstants()`.
-- Motion behaviour goes in `Gimbal::StepAxis` (mode logic) or
-  `Gimbal::SoftLimit`. The command sent to moteus is built in
-  `Gimbal::MakeCommand`.
-- New trip conditions go in `Gimbal::CheckSafety` and call `Trip("reason")`.
-- To read more telemetry, the moteus reply is decoded in `Gimbal::Cycle`.
-  Extend `AxisState` and copy the field there. The default query already
-  includes mode, position, velocity, torque, voltage, temperature and fault.
-
-## Add a new tool or test program
-
-Put the source in `tools/`, then:
-
-```cmake
-add_executable(my_tool tools/my_tool.cpp src/gimbal.cpp)
-target_include_directories(my_tool PRIVATE include)
-target_link_libraries(my_tool moteus::cpp pi3hat::pi3hat Threads::Threads)
-```
-
-`camera_probe.cpp` is a small, complete example of a tool built on the camera
-library.
+`tests/test_<name>.cpp` plus a `turret_test(...)` line in `tests/CMakeLists.txt`.
+`SimMotorBus` and `SimWorld` can inject faults, silence and unplugged cameras.
+Whole-program behaviour goes in `tests/system_test.py`.
