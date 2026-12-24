@@ -12,7 +12,9 @@
 //       gimbal.Update();                  // talks to the motors
 //   gimbal.Disarm();
 //
-// Initialize() and Update() pass on the bus's exception if the bus fails.
+// Initialize() and Update() pass on the bus's exception if the bus fails; the
+// gimbal is then disarmed and must be rebuilt on a fresh bus. No other method
+// touches the bus.
 //
 // Units and frame: revolutions and rev/s of the gimbal output, positive =
 // yaw right / pitch up (AxisConfig::direction maps that onto the motor).
@@ -23,7 +25,7 @@
 //   Hold      position held at a latched point (stick released)
 //   Velocity  moteus velocity mode, ramped by accel_limit (stick moving)
 //   Goto      moteus position mode toward a target (Home / SetTarget)
-// Velocity commands always win over an unfinished Goto.
+// Velocity commands always win over an unfinished Goto, and Brake() cancels it.
 //
 // Safety, regardless of who is commanding:
 //   * velocity is capped to max_speed and slowed near the travel limits so
@@ -93,12 +95,12 @@ public:
     Gimbal(const GimbalConfig& config, MotorBus& bus);
     ~Gimbal();  // stops both motors
 
-    // Stops both motors and queries them.
-    // Returns false if either motor does not answer.
-    bool Initialize();
+    // Stops both motors and queries them, 50 ms between attempts.
+    // Returns false (see fault_message()) if either motor does not answer.
+    bool Initialize(int attempts = 10);
 
     // Arm: start holding the current position. Refused (and fault_message()
-    // set) if a motor is offline or outside its limits.
+    // set) if a motor is offline or outside its limits. No effect when armed.
     void Arm();
     // Disarm: motors stopped (free to move by hand).
     void Disarm();
@@ -110,6 +112,8 @@ public:
     // Absolute position, gimbal frame, clamped to the travel limits.
     void SetTarget(double yaw_rev, double pitch_rev);
     void Home() { SetTarget(0.0, 0.0); }
+    // Drop any velocity or unfinished Goto: decelerate, then hold.
+    void Brake();
 
     // One control cycle: send commands (or stop frames when disarmed), read
     // replies, run safety checks. Call at a steady rate; it also feeds the
@@ -119,6 +123,10 @@ public:
     const AxisState& yaw() const { return yaw_.state; }
     const AxisState& pitch() const { return pitch_.state; }
     const GimbalConfig& config() const { return config_; }
+    // Both motors replied recently (armed or not).
+    bool responding() const;
+    // responding(), and neither motor reports a fault.
+    bool healthy() const;
     // Reason for the last trip or refused Arm(); empty if none.
     const std::string& fault_message() const { return fault_message_; }
 
@@ -144,6 +152,7 @@ private:
     Axis yaw_;
     Axis pitch_;
     bool armed_ = false;
+    bool tripped_ = false;  // stop frames still to be sent for this trip
     std::string fault_message_;
     std::vector<MotorReply> replies_;
 };
