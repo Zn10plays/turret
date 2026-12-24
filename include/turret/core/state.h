@@ -89,14 +89,20 @@ struct SystemState {
 
 class StateStore {
 public:
-    void SetMotion(MotionStatus s) { std::lock_guard<std::mutex> l(m_); s_.motion = std::move(s); }
+    void SetMotion(MotionStatus s) { std::lock_guard<std::mutex> l(m_); s_.motion = std::move(s); motion_at_ = std::chrono::steady_clock::now(); }
     void SetPs4(Ps4Status s) { std::lock_guard<std::mutex> l(m_); s_.ps4 = std::move(s); }
     void SetVision(VisionStatus s) { std::lock_guard<std::mutex> l(m_); s_.vision = std::move(s); }
     SystemState Get() const { std::lock_guard<std::mutex> l(m_); return s_; }
+    // Time since the motion thread last reported: is it still running?
+    std::chrono::steady_clock::duration MotionAge() const {
+        std::lock_guard<std::mutex> l(m_);
+        return std::chrono::steady_clock::now() - motion_at_;
+    }
 
 private:
     mutable std::mutex m_;
     SystemState s_;
+    std::chrono::steady_clock::time_point motion_at_ = std::chrono::steady_clock::now();
 };
 
 }  // namespace turret
