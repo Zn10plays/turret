@@ -32,7 +32,8 @@ struct AxisStatus {
 
 struct MotionStatus {
     MotionState state = MotionState::Unavailable;
-    std::string fault;           // why Unavailable / Fault; empty otherwise
+    std::string fault;           // why Unavailable / Fault; in Safe: a refused arm or
+                                 // why it was disarmed. May be set in any state.
     std::string loaned_to;       // when OnLoan
     bool simulated = false;
     AxisStatus yaw, pitch;
