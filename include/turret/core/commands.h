@@ -11,10 +11,12 @@
 namespace turret {
 
 struct MotionCommand {
-    enum class Type { Arm, Disarm, Home, Goto };
+    // ConfirmPosition: the operator checked that the readings are right.
+    enum class Type { Arm, Disarm, Home, Goto, ConfirmPosition };
     Type type = Type::Disarm;
     SourceId source = SourceId::None;
-    double yaw_rev = 0, pitch_rev = 0;  // Goto only; clamped to the limits
+    double yaw_rev = 0, pitch_rev = 0;  // Goto: clamped to the limits;
+                                        // ConfirmPosition: the readings seen
 };
 
 class MotionCommandQueue {

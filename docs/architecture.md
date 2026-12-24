@@ -35,6 +35,8 @@ apart from:
 
 - It always starts disarmed and never arms by itself. Commands that can't be
   carried out are dropped, not remembered.
+- Arm is refused until the position is confirmed, whenever it may have changed
+  unnoticed (`motion/position_guard.h`, [gimbal.md](gimbal.md#is-the-position-right)).
 - Disarm is accepted from anyone. Everything else needs a connected source.
 
 ## Who is in control
@@ -67,6 +69,7 @@ module's objects, and don't add anything that can wait to the motion thread.
 
 In order, each covering for the one before: the stick returns to zero or its
 messages stop; soft limits brake before the end of travel; a trip on a fault, lost
-replies (100 ms) or a position past the limit; the moteus watchdog, 100 ms after
+replies (100 ms), a position past the limit, a blocked or runaway axis, or a motor
+controller that restarted; the moteus watchdog, 100 ms after
 the last command, if the program or the Pi dies; systemd restarts a hung service,
 which comes back disarmed.

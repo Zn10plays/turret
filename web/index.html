@@ -60,6 +60,11 @@
       <span id="control-text"></span>
       <button id="control-btn" type="button">Take control</button>
       <div class="slot" id="control-confirm"></div>
+      <div class="slot confirm" id="position-check" role="group" aria-label="Check the position" hidden>
+        <p><strong>Check the position before arming.</strong> <span id="position-why"></span></p>
+        <p>Do the axes really point at <strong id="position-seen"></strong>? If not, the travel limits are in the wrong place. Turn yaw to its centre by hand, then switch motor power off and on.</p>
+        <div class="row"><button id="position-ok" type="button">Yes, the position is right</button></div>
+      </div>
     </div>
     <div class="armrow">
       <button id="arm" type="button" class="hold"><span class="fill"></span><span class="label">Hold to arm</span></button>

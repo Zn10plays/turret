@@ -21,6 +21,19 @@ constexpr double kGotoTolerance = 0.002;
 // Soft-limit braking assumes only this fraction of accel_limit is available,
 // leaving headroom for loop latency.
 constexpr double kBrakeAccelFraction = 0.8;
+// ... and that the axis travels this many cycles further at its present speed
+// before a new command takes effect.
+constexpr double kBrakeLatencyCycles = 2.0;
+// Replies after Arm() in which a motor may still say "stopped". Later it means
+// that the controller restarted.
+constexpr int kArmingReplies = 5;
+// A reading may differ this much from the previous one plus what the axis can
+// travel. Well below 1/8 rev, the smallest step the yaw position can be off by
+// after its controller restarts.
+constexpr double kMaxJumpRev = 0.06;
+// Measured speed that trips, if it lasts: noise and small overshoots do not.
+constexpr double kOverspeedFactor = 1.5, kOverspeedOffset = 0.2;
+constexpr int kOverspeedReplies = 3;
 
 bool IsFaultMode(int mode) {
     return mode == motor_mode::kFault || mode == motor_mode::kPositionTimeout;
@@ -40,6 +53,7 @@ Gimbal::Gimbal(const GimbalConfig& config, MotorBus& bus) : config_(config), bus
     for (AxisConfig* a : {&config_.yaw, &config_.pitch}) {
         a->min_rev = std::clamp(a->min_rev, -kHardTravelLimitRev, kHardTravelLimitRev);
         a->max_rev = std::clamp(a->max_rev, -kHardTravelLimitRev, kHardTravelLimitRev);
+        a->goto_speed = std::min(a->goto_speed, a->max_speed);
     }
     yaw_.config = config_.yaw;
     pitch_.config = config_.pitch;
@@ -110,6 +124,8 @@ bool Gimbal::Initialize(int attempts) {
     for (Axis* a : {&yaw_, &pitch_}) {
         a->state.target = a->state.position;
         a->missed_replies = 0;
+        a->last_position = a->state.position;
+        a->seconds_since_reply = 0.0;
         LOG_INFO("gimbal") << a->config.name << " id " << a->config.motor_id << " bus "
                            << a->config.can_bus << " at " << a->state.position << " rev, limits ["
                            << a->config.min_rev << ", " << a->config.max_rev << "]";
@@ -132,6 +148,10 @@ void Gimbal::Arm() {
     for (Axis* a : {&yaw_, &pitch_}) {
         a->requested_velocity = 0.0;
         EnterHold(*a);  // start from where we are: no jump on arm
+        a->model_position = a->state.position;
+        a->model_velocity = 0.0;
+        a->replies_since_arm = 0;
+        a->overspeed_replies = 0;
     }
     fault_message_.clear();
     armed_ = true;
@@ -202,12 +222,16 @@ double Gimbal::SoftLimit(const Axis& axis, double v) const {
     const double pos = axis.state.position +
                        axis.state.command_velocity * axis.missed_replies / config_.control_rate_hz;
     const double a = c.accel_limit * kBrakeAccelFraction;
+    const double latency = kBrakeLatencyCycles / config_.control_rate_hz;
+    const double now = axis.state.velocity, told = axis.state.command_velocity;
 
     if (v > 0.0) {
-        const double d = c.max_rev - config_.soft_limit_margin_rev - pos;
+        const double d = c.max_rev - config_.soft_limit_margin_rev - pos -
+                         std::max({now, told, 0.0}) * latency;
         v = d <= 0.0 ? 0.0 : std::min(v, std::sqrt(2.0 * a * d));
     } else if (v < 0.0) {
-        const double d = pos - (c.min_rev + config_.soft_limit_margin_rev);
+        const double d = pos - (c.min_rev + config_.soft_limit_margin_rev) -
+                         std::max({-now, -told, 0.0}) * latency;
         v = d <= 0.0 ? 0.0 : std::max(v, -std::sqrt(2.0 * a * d));
     }
     return v;
@@ -282,6 +306,57 @@ MotorCommand Gimbal::MakeCommand(const Axis& axis) const {
     return cmd;
 }
 
+// Follows what moteus does with the command it has had for the last `dt`: ramp
+// at accel_limit to the commanded velocity, or along a trapezoid to the target.
+void Gimbal::AdvanceModel(Axis& axis, double dt) const {
+    const AxisConfig& c = axis.config;
+    const AxisState& s = axis.state;
+    double& x = axis.model_position;
+    double& v = axis.model_velocity;
+    const double cap = s.control == ControlMode::Goto ? c.goto_speed : c.max_speed;
+    const int steps = std::clamp(static_cast<int>(std::ceil(dt / 0.001)), 1, 1000);
+    const double h = dt / steps;
+    for (int i = 0; i < steps; ++i) {
+        double want = s.command_velocity;
+        if (s.control != ControlMode::Velocity) {
+            const double left = s.target - x;
+            const double speed = std::min({std::sqrt(2.0 * c.accel_limit * std::abs(left)),
+                                           std::abs(left) / h, cap});
+            want = std::copysign(speed, left);
+        }
+        v += std::clamp(want - v, -c.accel_limit * h, c.accel_limit * h);
+        x += v * h;
+    }
+}
+
+// Armed or not: is this reading possible, given the previous one?
+void Gimbal::CheckReading(Axis& axis) {
+    const AxisState& s = axis.state;
+    if (!s.online) return;
+    std::string why;
+    // Disarmed, someone may be turning the axis: a quick turn during lost
+    // replies is then reported too, which only costs a confirmation.
+    const double travel = armed_ ? 1.5 * axis.config.max_speed * axis.seconds_since_reply : 0.0;
+    const double moved = s.position - axis.last_position;
+    if (std::abs(moved) > kMaxJumpRev + travel) {
+        why = axis.config.name + " position jumped by " + std::to_string(moved) + " rev";
+    } else if (armed_ && axis.replies_since_arm >= kArmingReplies && s.mode == motor_mode::kStopped) {
+        why = axis.config.name + " motor controller restarted";
+    }
+    if (armed_ && axis.replies_since_arm < kArmingReplies) ++axis.replies_since_arm;
+    if (std::isfinite(s.position)) axis.last_position = s.position;
+    axis.seconds_since_reply = 0.0;
+    if (why.empty()) return;
+    position_lost_ = why;
+    Trip(why);
+}
+
+std::string Gimbal::TakePositionLost() {
+    std::string why;
+    why.swap(position_lost_);
+    return why;
+}
+
 void Gimbal::CheckSafety(Axis& axis) {
     const AxisState& s = axis.state;
     const AxisConfig& c = axis.config;
@@ -299,6 +374,17 @@ void Gimbal::CheckSafety(Axis& axis) {
     if (s.position < c.min_rev - config_.trip_margin_rev ||
         s.position > c.max_rev + config_.trip_margin_rev) {
         Trip(c.name + " exceeded travel limit (pos " + std::to_string(s.position) + " rev)");
+        return;
+    }
+    const double slip = std::abs(axis.model_position - s.position);
+    if (slip > config_.max_slip_rev) {
+        Trip(c.name + " is not following (off by " + std::to_string(slip) + " rev); is it blocked?");
+        return;
+    }
+    const bool fast = std::abs(s.velocity) > kOverspeedFactor * c.max_speed + kOverspeedOffset;
+    axis.overspeed_replies = fast ? axis.overspeed_replies + 1 : 0;
+    if (axis.overspeed_replies > kOverspeedReplies) {
+        Trip(c.name + " too fast (" + std::to_string(s.velocity) + " rev/s)");
     }
 }
 
@@ -306,8 +392,13 @@ void Gimbal::CheckSafety(Axis& axis) {
 // Control cycle
 // ---------------------------------------------------------------------
 
-void Gimbal::Update() {
+void Gimbal::Update(double dt_s) {
+    const double dt = dt_s > 0.0 ? dt_s : 1.0 / config_.control_rate_hz;
     try {
+        for (Axis* a : {&yaw_, &pitch_}) {
+            a->seconds_since_reply += dt;
+            if (armed_) AdvanceModel(*a, dt);
+        }
         if (armed_) {
             StepAxis(yaw_);
             StepAxis(pitch_);
@@ -326,6 +417,7 @@ void Gimbal::Update() {
 
         for (Axis* a : {&yaw_, &pitch_}) {
             if (a->missed_replies > kMaxMissedReplies) Trip(a->config.name + " motor stopped replying");
+            CheckReading(*a);
             CheckSafety(*a);
         }
         if (tripped_) {

@@ -17,6 +17,10 @@ struct MotionConfig {
     TeleopConfig teleop;
     double lost_source_disarm_s = 5.0;  // active source vanished: hold, then disarm
     double retry_s = 2.0;               // while motors are unavailable
+    // Refuse to arm until someone confirms the position, whenever it may have
+    // changed unnoticed. Off only makes sense with an encoder on the output.
+    bool check_position = true;
+    std::string position_file;          // from service.state_dir; empty = not saved
 };
 
 struct InputConfig {

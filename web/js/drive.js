@@ -60,8 +60,10 @@ export function setupDrive(link) {
     if (m.state === 'unavailable') return 'Motors unavailable. Still trying to reach them.';
     if (m.state === 'on_loan') return `Motors are on loan to ${m.loaned_to || 'another program'}.`;
     if (!link.state.control.yours) return link.state.control.holder ? 'Another browser has control.' : 'Take control first.';
+    if (forArm && m.confirm_position) return 'Check the position first.';
     if (forArm) return m.state === 'armed' ? 'Already armed.' : null;
     if (m.state === 'fault') return 'Stopped by a fault. Clear it, or hold Arm to arm again.';
+    if (m.confirm_position) return 'Check the position first.';
     if (m.state !== 'armed') return 'Not armed. Hold Arm for one second.';
     if (otherDriver(m) && !override) return `${m.source === 'ps4' ? 'The PS4 controller' : 'The tracker'} is driving.`;
     return null;
@@ -92,6 +94,12 @@ export function setupDrive(link) {
     done: () => report(link.request({ type: 'arm' }), 'Arm'),
   });
   $('home').addEventListener('click', () => report(link.request({ type: 'home' }), 'Home'));
+
+  // The values go along, so that what is confirmed is what was on the screen.
+  $('position-ok').addEventListener('click', () => {
+    const { yaw, pitch } = link.state.motion;
+    report(link.request({ type: 'confirm_position', yaw: yaw.position, pitch: pitch.position }), 'Confirm position');
+  });
 
   // Disarm is what clears a fault on the server; it needs no control.
   $('clear-fault').addEventListener('click', () => report(link.request({ type: 'disarm' }), 'Clear fault'));
@@ -196,6 +204,13 @@ export function setupDrive(link) {
     show($('clear-fault'), fault);
     show($('home'), !fault);
     renderGoto();
+    const check = Boolean(link.live && s.motion.confirm_position && s.motion.yaw.online && s.motion.pitch.online);
+    show($('position-check'), check);
+    if (check) {
+      setText($('position-why'), `${s.motion.confirm_position}.`);
+      setText($('position-seen'), `yaw ${deg(s.motion.yaw.position)}, pitch ${deg(s.motion.pitch.position)}`);
+      setDisabled($('position-ok'), isMine ? null : 'Take control first.');
+    }
 
     const btn = $('control-btn');
     btn.disabled = !link.live;

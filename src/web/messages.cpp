@@ -110,6 +110,7 @@ bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error)
     static const std::map<std::string_view, Type> types = {
         {"disarm", Type::Disarm}, {"ping", Type::Ping}, {"acquire", Type::Acquire}, {"release", Type::Release},
         {"jog", Type::Jog}, {"arm", Type::Arm}, {"home", Type::Home}, {"goto", Type::Goto},
+        {"confirm_position", Type::ConfirmPosition},
         {"stream", Type::Stream}, {"camera", Type::Camera}, {"preset", Type::Preset},
         {"preset_save", Type::PresetSave}, {"preset_delete", Type::PresetDelete},
         {"snapshot", Type::Snapshot}, {"hotspot", Type::Hotspot}};
@@ -136,7 +137,8 @@ bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error)
     switch (out->type) {
         case Type::Acquire: out->flag = f.Bool("force", false); break;
         case Type::Jog: out->flag = f.Bool("fine", false); [[fallthrough]];
-        case Type::Goto: out->yaw = f.Number("yaw"); out->pitch = f.Number("pitch"); break;
+        case Type::Goto:
+        case Type::ConfirmPosition: out->yaw = f.Number("yaw"); out->pitch = f.Number("pitch"); break;
         case Type::Stream:
         case Type::Hotspot: out->flag = f.Bool("on", true); break;
         case Type::Preset:
@@ -167,7 +169,7 @@ StateParts StateJson(const SystemState& s, const NetworkStatus& n) {
 
     const json::object motion = {
         {"state", ToString(m.state)}, {"fault", Str(m.fault)}, {"loaned_to", Str(m.loaned_to)},
-        {"simulated", m.simulated}, {"source", ToString(m.active_source)}, {"loop_hz", Num(m.loop_hz)},
+        {"confirm_position", Str(m.confirm_position)}, {"simulated", m.simulated}, {"source", ToString(m.active_source)}, {"loop_hz", Num(m.loop_hz)},
         {"loop_worst_ms", Num(m.loop_worst_ms)}, {"overruns", m.overruns},
         {"yaw", AxisJson(m.yaw)}, {"pitch", AxisJson(m.pitch)}};
     const json::object ps4 = {{"enabled", s.ps4.enabled}, {"connected", s.ps4.connected}, {"device", Str(s.ps4.device)}};

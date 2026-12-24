@@ -14,7 +14,7 @@ sudo turretctl restart               # apply a change; the motors disarm
 |---|---|---|
 | `service.name` | turret | shown on the page |
 | `service.loan_socket` | none | for `turretctl borrow`; also stops a second instance |
-| `service.state_dir` | none | presets saved from the page |
+| `service.state_dir` | none | presets saved from the page, last position |
 | `service.network_control` | false | hotspot switch on the page |
 | `motion.driver` | moteus | `moteus`, `sim`, `none` |
 | `motion.yaw.*`, `motion.pitch.*` | see file | `motor_id`, `can_bus`, `direction`, `min_rev`, `max_rev`, `max_speed`, `accel_limit`, `goto_speed`, `max_torque` |
@@ -23,6 +23,8 @@ sudo turretctl restart               # apply a change; the motors disarm
 | `motion.watchdog_s` | 0.1 | moteus stops after this long without a command |
 | `motion.trip_margin_rev` | 0.03 | how far past a limit trips |
 | `motion.soft_limit_margin_rev` | 0.01 | kept clear of each limit |
+| `motion.max_slip_rev` | 0.1 | trips when an axis is this far from where it is being steered |
+| `motion.check_position` | true | confirm the position before arming when it may have changed; needed without an output encoder |
 | `motion.hold_entry_speed` | 0.02 | below this a stopped axis holds its position |
 | `motion.lost_source_disarm_s` | 5 | |
 | `motion.retry_s` | 2 | while the motors are unavailable |

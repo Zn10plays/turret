@@ -15,11 +15,13 @@
 //
 // It never arms by itself: commands that arrive while they cannot be carried
 // out are dropped, not remembered. A refused Arm leaves the state as it is and
-// puts the reason in MotionStatus::fault until the next Arm or Disarm.
+// puts the reason in MotionStatus::fault until the next Arm or Disarm. It is
+// also refused while MotionStatus::confirm_position is set, see position_guard.h.
 //
 // Sources, queue and state store must outlive the controller. The sources'
 // order is their priority (PS4 first).
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -39,6 +41,7 @@
 #include "turret/input/control_source.h"
 #include "turret/motion/gimbal.h"
 #include "turret/motion/motor_bus.h"
+#include "turret/motion/position_guard.h"
 
 namespace turret {
 
@@ -81,6 +84,7 @@ private:
     void TryOpen(Clock::time_point now);
     void CloseBus();
     void GoUnavailable(const std::string& why);
+    void ConfirmPosition(const MotionCommand& c);
     void Control(Clock::time_point now);
     void Publish(Clock::time_point now, bool force);
     void CountCycle(Clock::time_point start, Clock::time_point end);
@@ -96,9 +100,11 @@ private:
     std::unique_ptr<Gimbal> gimbal_;   // after bus_: destroyed first, sends stop
     Arbiter arbiter_;
     std::vector<SourceInput> inputs_;
+    PositionGuard guard_;
     MotionStatus status_;
     MotionStatus published_;
     Clock::time_point next_open_{}, next_publish_{}, last_step_{};
+    Clock::time_point last_update_{};  // epoch = none since the bus was opened
     std::string logged_reason_;        // last Unavailable reason in the log
     std::string interrupted_;          // why we went from Armed to Unavailable
 
@@ -106,6 +112,8 @@ private:
     Clock::time_point window_start_{};
     int window_cycles_ = 0;
     double window_worst_ms_ = 0;
+
+    std::atomic<bool> stepped_{false}; // Step() was called at least once
 
     std::mutex m_;                     // guards the rest
     std::condition_variable cv_;

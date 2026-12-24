@@ -5,6 +5,8 @@
 
 #include <atomic>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <random>
 #include <stdexcept>
@@ -60,7 +62,7 @@ struct FakeSource : ControlSource {
 
 struct Parts {
     explicit Parts(double dt) : motors(dt) {}
-    MotionConfig cfg = [] { auto c = ParseConfig("").motion; c.driver = "sim"; return c; }();
+    MotionConfig cfg = [] { auto c = ParseConfig("").motion; c.driver = "sim"; c.check_position = false; return c; }();
     Motors motors;
     StateStore store;
     MotionCommandQueue queue;
@@ -392,6 +394,175 @@ TEST_CASE("loans") {
     }
 }
 
+// ---------------------------------------------------------------------
+// Is the position still right?
+// ---------------------------------------------------------------------
+
+namespace {
+// Rigs in here are "runs of the program" that share motors and a state folder.
+struct Checked {
+    Checked() {
+        std::string t = (std::filesystem::temp_directory_path() / "turret-position-XXXXXX").string();
+        REQUIRE(mkdtemp(t.data()));
+        dir = t;
+        parts.cfg.check_position = true;
+        parts.cfg.position_file = dir + "/position";
+        Start();
+    }
+    ~Checked() { mc.reset(); std::filesystem::remove_all(dir); }
+    void Start() {
+        mc = std::make_unique<MotionController>(parts.cfg, parts.motors.Factory(), parts.store, parts.queue,
+                                                std::vector<ControlSource*>{&parts.ps4, &parts.web});
+    }
+    void Run(double seconds) { for (int i = 0; i < seconds * 200; ++i) { mc->Step(t); t += 5ms; } }
+    void Restart() { mc.reset(); Start(); Run(0.1); }
+    bool Arm() {
+        parts.Send(Type::Arm);
+        Run(0.01);
+        return parts.Status().state == MotionState::Armed;
+    }
+    void Confirm() {
+        const auto s = parts.Status();
+        parts.Send(Type::ConfirmPosition, SourceId::Web, s.yaw.position, s.pitch.position);
+        Run(0.01);
+    }
+    std::string Why() { return parts.Status().confirm_position; }
+
+    std::string dir;
+    Parts parts{1.0 / 200};
+    std::unique_ptr<MotionController> mc;
+    Clock::time_point t{1000s};
+};
+}  // namespace
+
+TEST_CASE("the very first arm needs the position confirmed") {
+    Checked c;
+    c.Run(0.1);
+    CHECK_FALSE(c.Why().empty());
+    CHECK_FALSE(c.Arm());
+    CHECK_THAT(c.parts.Status().fault, ContainsSubstring("confirm"));
+    c.parts.Send(Type::ConfirmPosition, SourceId::Web, 0.3, 0);  // not what it reads
+    c.Run(0.01);
+    CHECK_FALSE(c.Why().empty());
+    CHECK_FALSE(c.Arm());
+    c.Confirm();
+    CHECK(c.Why().empty());
+    CHECK(c.Arm());
+}
+
+TEST_CASE("position check across restarts of the program") {
+    Checked c;
+    c.Run(0.1);
+    c.Confirm();
+    REQUIRE(c.Arm());
+    c.parts.Send(Type::Goto, SourceId::Web, 0.3, 0.1);
+    c.Run(3);
+
+    SECTION("clean restart: nothing to confirm") {
+        c.parts.Send(Type::Disarm);
+        c.Run(0.1);
+        c.Restart();
+        CHECK(c.Why().empty());
+        CHECK(c.Arm());
+    }
+    SECTION("motors lost power too, and yaw comes back a step off") {
+        c.parts.Send(Type::Disarm);
+        c.Run(0.1);
+        c.mc.reset();
+        c.parts.motors.sim.Restart(2, 0.125);
+        c.Start();
+        c.Run(0.1);
+        CHECK_THAT(c.Why(), ContainsSubstring("Yaw was at 108.0"));
+        CHECK_FALSE(c.Arm());
+        c.Restart();  // restarting the program is not a way around it
+        CHECK_FALSE(c.Arm());
+        c.Confirm();
+        CHECK(c.Arm());
+    }
+    SECTION("no clean end while armed: unknown") {
+        CHECK_FALSE(std::filesystem::exists(c.dir + "/position"));
+        c.parts.motors.bus_broken = true;  // so that the end cannot be recorded
+        c.mc.reset();
+        c.parts.motors.bus_broken = false;
+        c.Start();
+        c.Run(0.1);
+        CHECK_FALSE(c.Why().empty());
+    }
+    SECTION("damaged file: unknown") {
+        c.parts.Send(Type::Disarm);
+        c.Run(0.1);
+        c.mc.reset();
+        std::ofstream(c.dir + "/position") << "0.3 0.";
+        c.Start();
+        c.Run(0.1);
+        CHECK_FALSE(c.Why().empty());
+    }
+}
+
+TEST_CASE("the saved position goes as soon as an axis is turned by hand") {
+    Checked c;
+    c.Run(0.1);
+    c.Confirm();
+    const auto saved = [&] {
+        std::this_thread::sleep_for(200ms);  // written by another thread
+        return std::filesystem::exists(c.dir + "/position");
+    };
+    c.Run(1.2);
+    CHECK(saved());
+    c.parts.motors.sim.SetPosition(2, 0.03);
+    c.Run(0.01);
+    CHECK_FALSE(saved());
+    CHECK(c.Why().empty());
+    c.Run(1.2);
+    CHECK(saved());
+}
+
+TEST_CASE("motor power cycle while the program runs") {
+    Checked c;
+    c.Run(0.1);
+    c.Confirm();
+    c.parts.motors.sim.SetPosition(2, 0.05);
+    c.Run(0.1);
+    double at = 0.05;
+    SECTION("long, same reading afterwards") {
+        c.parts.motors.sim.SetSilent(2, true);
+        c.Run(1);
+        c.parts.motors.sim.SetSilent(2, false);
+        c.Run(2.1);
+        CHECK(c.Why().empty());
+        CHECK(c.Arm());
+        return;
+    }
+    // From 0.05 to 0.3 by hand, in steps a hand could make.
+    for (; at < 0.3; at += 0.01) { c.parts.motors.sim.SetPosition(2, at); c.Run(0.01); }
+    REQUIRE(c.Why().empty());
+    SECTION("long, yaw off by two steps") {
+        c.parts.motors.sim.SetSilent(2, true);
+        c.Run(1);
+        c.parts.motors.sim.Restart(2, 0.125);
+        c.parts.motors.sim.SetSilent(2, false);
+        c.Run(2.1);
+        CHECK_FALSE(c.Why().empty());
+        CHECK_FALSE(c.Arm());
+    }
+    SECTION("too short to be missed on the bus") {
+        c.parts.motors.sim.Restart(2, 0.125);
+        c.Run(0.01);
+        CHECK_THAT(c.Why(), ContainsSubstring("yaw position jumped"));
+        CHECK_FALSE(c.Arm());
+    }
+    SECTION("while armed") {
+        REQUIRE(c.Arm());
+        c.Run(0.5);
+        c.parts.motors.sim.Restart(2, 0.125);
+        c.Run(0.01);
+        CHECK(c.parts.Status().state == MotionState::Fault);
+        CHECK_FALSE(c.Arm());
+        c.Confirm();
+        CHECK(c.Arm());
+    }
+}
+
 TEST_CASE("limits hold under random input from several sources") {
     const unsigned seed = GENERATE(1u, 2u, 3u, 4u);
     Rig r;
@@ -488,6 +659,19 @@ TEST_CASE("thread: loan and return from another thread") {
     mc.Reclaim();
     CHECK(r.motors.open_now == 1);
     CHECK(r.Status().state == MotionState::Safe);
+}
+
+TEST_CASE("no loan before the control thread exists") {
+    Live r;
+    MotionController mc(r.cfg, r.motors.Factory(), r.store, r.queue, {&r.ps4, &r.web});
+    std::string why;
+    CHECK_FALSE(mc.Release("early", &why));
+    CHECK_THAT(why, ContainsSubstring("starting"));
+    mc.Reclaim();
+    CHECK(r.motors.opened == 0);
+    mc.Start();
+    REQUIRE(r.Reaches(MotionState::Safe));
+    CHECK(mc.Release("later", &why));
 }
 
 TEST_CASE("thread: motors appear later") {

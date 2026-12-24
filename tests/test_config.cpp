@@ -9,6 +9,8 @@ using Catch::Matchers::ContainsSubstring;
 TEST_CASE("shipped config files load") {
     const Config real = LoadConfig(TURRET_SOURCE_DIR "/config/turret.yaml");
     CHECK(real.motion.driver == "moteus");
+    CHECK(real.motion.check_position);
+    CHECK(real.motion.position_file == "/var/lib/turret/position");
     CHECK(real.motion.gimbal.yaw.motor_id == 2);
     CHECK(real.motion.gimbal.yaw.can_bus == 1);
     CHECK(real.motion.gimbal.pitch.motor_id == 1);
@@ -33,6 +35,9 @@ TEST_CASE("bad config is rejected") {
     CHECK_THROWS_WITH(ParseConfig("motion: {yaw: {min_rev: 0.2, max_rev: 0.1}}"), ContainsSubstring("below"));
     CHECK_THROWS_WITH(ParseConfig("motion: {driver: servo}"), ContainsSubstring("driver"));
     CHECK_THROWS_WITH(ParseConfig("motion: {yaw: {motor_id: 1}}"), ContainsSubstring("same motor_id"));
+    CHECK_THROWS_WITH(ParseConfig("motion: {pitch: {max_speed: 0.1, goto_speed: 0.2}}"), ContainsSubstring("goto_speed"));
+    CHECK_THROWS_WITH(ParseConfig("motion: {max_slip_rev: 0.2}"), ContainsSubstring("max_slip_rev"));
+    CHECK_THROWS_WITH(ParseConfig("motion: {teleop: {yaw: {deadzone: 0}}}"), ContainsSubstring("deadzone"));
     CHECK_THROWS_WITH(ParseConfig("web: {port: hello}"), ContainsSubstring("wrong type"));
     CHECK_THROWS_WITH(ParseConfig("cameras: {default_preset: nope}"), ContainsSubstring("nope"));
     CHECK_THROWS(ParseConfig("web: [1, 2"));

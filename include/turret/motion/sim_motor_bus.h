@@ -26,11 +26,18 @@ public:
     void InjectFault(int id, int fault);     // cleared by a Stop, like moteus
     void FailNextCycle();                    // the next Cycle() throws
     void Advance(double seconds);            // time passes with no commands
+    // Held by hand or a cable. Like moteus without max_position_slip, the
+    // controller steers on meanwhile and the axis lunges after it once free.
+    void SetBlocked(int id, bool blocked);
+    // Controller restart: stopped, and the position is only known modulo
+    // `modulo` (1/8 rev behind an 8:1 reducer).
+    void Restart(int id, double modulo);
     MotorReply Get(int id);
     MotorCommand LastCommand(int id);
 
 private:
-    struct Motor { MotorReply r; MotorCommand cmd; double since_cmd = 0; bool silent = false; };
+    struct Motor { MotorReply r; MotorCommand cmd; double since_cmd = 0; bool silent = false, blocked = false, restarted = false;
+                   double control = 0, control_velocity = 0; };   // what it steers to
     void Step(Motor& m, double dt);
 
     double dt_;

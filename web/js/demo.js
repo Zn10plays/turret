@@ -1,7 +1,7 @@
 // Built-in stand-in for the server: the messages of docs/api.md on simulated
 // hardware, behind the same backend interface as the real thing.
 //   ?demo            two cameras, safe
-//   ?demo=nocam | onecam | twocam | armed | fault | unavailable | loan | other
+//   ?demo=confirm | nocam | onecam | twocam | armed | fault | unavailable | loan | other
 
 const TICK_MS = 25;
 const JOG_TIMEOUT_MS = 300;
@@ -85,6 +85,7 @@ export class DemoBackend {
     this.answersDisarm = true;          // false = WebSocket disarm is lost
     this.state = { fault: 'fault', unavailable: 'unavailable', loan: 'on_loan', armed: 'armed', other: 'armed' }[sc] || 'safe';
     this.fault = sc === 'fault' ? 'pitch: position 0.534 rev is past the limit 0.500' : sc === 'unavailable' ? 'yaw motor (id 2) not answering on CAN bus 1' : '';
+    this.confirm = sc === 'confirm' ? 'Yaw was at 57.2° when last seen and reads 12.2° now' : '';
     this.source = { armed: 'web', other: 'web' }[sc] || 'none';
     this.holder = { armed: ME, other: 3 }[sc] || 0;
     this.yaw = new Axis(0.034, 1.0, 4, 0.5);
@@ -225,12 +226,19 @@ export class DemoBackend {
       case 'arm':
         if (!mine) return 'you do not have control';
         if (this.state === 'unavailable' || this.state === 'on_loan') return 'motors are not available';
+        if (this.confirm) { this.fault = 'arm refused: check and confirm the position first'; return null; }
         if (this.#ps4Busy()) { this.fault = 'arm refused: the PS4 controller is in use'; return null; }
         this.state = 'armed';
         this.neutral = false;
         this.fault = '';
         this.source = 'web';
         this.log('info', 'gimbal', 'armed by web');
+        return null;
+      case 'confirm_position':
+        if (!mine) return 'you do not have control';
+        this.confirm = '';
+        this.fault = '';
+        this.log('info', 'motion', 'position confirmed');
         return null;
       case 'home': case 'goto': {
         const e = needArmed();
@@ -319,7 +327,7 @@ export class DemoBackend {
     const count = this.cameras.filter((c) => c.present).length;
     const stereo = count === 2;
     this.#emit({ type: 'state',
-      motion: { state: this.state, fault: this.fault, loaned_to: this.state === 'on_loan' ? 'balance_test' : '', simulated: true, source: this.source,
+      motion: { state: this.state, fault: this.fault, loaned_to: this.state === 'on_loan' ? 'balance_test' : '', confirm_position: this.confirm, simulated: true, source: this.source,
         loop_hz: there ? 199.6 + Math.random() * 0.6 : 0, loop_worst_ms: there ? 1.1 + Math.random() * 0.4 : 0, overruns: 0,
         yaw: this.yaw.status(there, armed), pitch: this.pitch.status(there, armed) },
       ps4: { enabled: true, connected: Boolean(this.ps4), device: this.ps4 ? 'Wireless Controller' : '' },

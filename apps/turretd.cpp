@@ -145,11 +145,11 @@ int Run(const Config& cfg) {
 
     LOG_INFO("turretd") << "stopping (" << strsignal(sig) << ")";
     SdNotify("STOPPING=1");
+    if (ps4) ps4->Stop();  // first, so that nothing can arm after the disarm
     commands.Push({MotionCommand::Type::Disarm, SourceId::None, 0, 0});
     server.Stop();
     if (broker) broker->Stop();
     motion.Stop();
-    if (ps4) ps4->Stop();
     cameras.Stop();
     LOG_INFO("turretd") << "stopped";
     return 0;

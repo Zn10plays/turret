@@ -68,7 +68,7 @@ Three layers, from gentle to drastic:
 
 1. **Soft limit.** Velocity toward a limit is capped at `sqrt(2·a·d)`, where
    `d` is the distance left (minus `soft_limit_margin_rev`) and `a` is 80 % of
-   the accel limit. This is the fastest speed from which the axis can still
+   the accel limit. `d` also leaves room for two cycles of travel. This is the fastest speed from which the axis can still
    brake to a stop in time. In practice the gimbal slows down smoothly and
    stops just short of the limit, about 0.49 rev for a 0.5 rev limit. Moving
    away from the limit is never restricted.
@@ -77,13 +77,44 @@ Three layers, from gentle to drastic:
 3. **Trip.** This stops both motors and disarms the gimbal. It happens if:
    - a position is measured past a limit by more than `trip_margin_rev`;
    - moteus reports a fault or a position timeout;
-   - a motor misses more than 20 consecutive replies (100 ms).
+   - a motor misses more than 20 consecutive replies (100 ms);
+   - the axis is more than `max_slip_rev` away from where moteus is steering it,
+     for example because it is blocked. In velocity mode moteus steers on
+     regardless, and the axis lunges after it when it comes free. This keeps the
+     lunge to `max_slip_rev` plus the braking distance;
+   - it moves much faster than `max_speed` (1.5 times + 0.2 rev/s) for more than
+     3 cycles;
+   - a motor controller restarted, or the position jumped. The position must then
+     be confirmed, see below.
 
    The reason is printed and kept in the state. Arm again to
    continue. Arm is refused if a motor is offline or sitting outside its limits.
 
 Outside the program, every command also carries `watchdog_s`, and
 `max_torque` limits torque.
+
+## Is the position right?
+
+After a power cycle, moteus only knows the angle of the motor. Behind yaw's 8:1
+reducer the reading can then be off by a multiple of 1/8 rev, and the limits with
+it. So Arm is refused until someone confirms the position on the page:
+
+- the first time, and whenever the last position is not known (the program ended
+  without stopping properly, or an axis was moving);
+- when the motors come back with a reading more than 0.02 rev from the last one;
+- after a motor controller restarted by itself.
+
+A normal restart of the service needs nothing: the position is kept in
+`<service.state_dir>/position` while the axes are at rest.
+
+**If the reading is wrong, don't confirm.** With the motors disarmed, turn the axis
+to its centre by hand, switch motor power off and on, check that it reads about 0,
+then confirm. This works if the axis's zero is at its centre.
+
+**What it can't notice:** yaw turned by exactly 1/8 rev (or a multiple) while the
+power was off. Don't turn yaw without power, or check it afterwards.
+
+An encoder on the output removes the problem; then set `motion.check_position: false`.
 
 ## Tuning guide
 
@@ -98,6 +129,7 @@ Outside the program, every command also carries `watchdog_s`, and
 | Drifts after releasing the stick before holding | lower `hold_entry_speed` slightly |
 | Buzzes or oscillates while holding | moteus servo gains (`servo.pid_position.*` on the controller via `moteus_tool`), not this code |
 | Axis moves the wrong way | flip `direction` |
+| Trips with `is not following` although nothing blocks it | the axis lags: lower `accel_limit`, or raise `max_torque` or `max_slip_rev` |
 | Wrong motor answers to an axis | swap `motor_id` (and `can_bus`) |
 | `not responding on CAN bus N` at start-up | check the controller's ID and which pi3hat port (JC1–JC5 = bus 1–5) it is plugged into; set `can_bus` to match |
 
@@ -109,16 +141,23 @@ Keep a hand on the motor power switch.
 1. **Motors off, just look.** The page should say `safe`. Turn each axis by hand:
    the right one should change, and grow for right and up. If a motor is missing,
    the page names it with its ID and bus.
-2. **Compare the position across a power cycle.** Note yaw and pitch, switch motor
-   power off and on without moving anything, and compare. Yaw has an 8:1 reducer,
-   so its absolute position may come back different by a multiple of 1/8 rev. If it
-   does, **do not arm**: the limits would be in the wrong place. The motor needs an
-   output encoder reference first.
-3. Check that 0 is where Home should go, and that +-0.5 rev is clear on both sides.
-4. Arm, with Fine on. Move each axis a little and check the direction.
-5. Press STOP while moving. Then close the browser while moving, and switch the
+2. **Compare the position across a power cycle.** The page asks to check the
+   position: look at the axes, and confirm only if it is right. Then turn yaw to
+   about 0.3 rev, switch motor power off and on without moving anything, and
+   compare. If yaw reads differently, the page must ask again. **If it reads
+   wrong and the page does not ask, do not arm.**
+3. Set a limit in the controllers as well, with the service stopped: moteus's
+   `servo.max_position_slip` is unlimited by default. 0.05 on both keeps a blocked
+   axis from winding up even if this program misses it. Set it with
+   `moteus_tool --console` and save it with `conf write`.
+4. Check that 0 is where Home should go, and that +-0.5 rev is clear on both sides.
+5. Arm, with Fine on. Move each axis a little and check the direction.
+6. Press STOP while moving. Then close the browser while moving, and switch the
    controller off while moving: it should brake, hold, and disarm after 5 s.
-6. Drive slowly toward each limit: it should slow down and stop at about 0.49.
+7. Hold yaw still by hand and push the stick a little: it should trip with
+   `is not following`, and not move after you let go. Let go only once it has
+   tripped: before that it may jump by up to 0.1 rev (36°).
+8. Drive slowly toward each limit: it should slow down and stop at about 0.49.
 
 ## The PWM header
 

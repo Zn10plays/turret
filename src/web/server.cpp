@@ -688,7 +688,8 @@ void Server::Impl::WsClient::Control(const ClientMessage& m) {
         case Type::Arm: c.type = MotionCommand::Type::Arm; break;
         case Type::Home: c.type = MotionCommand::Type::Home; break;
         case Type::Goto:
-            c.type = MotionCommand::Type::Goto;
+        case Type::ConfirmPosition:
+            c.type = m.type == Type::Goto ? MotionCommand::Type::Goto : MotionCommand::Type::ConfirmPosition;
             c.yaw_rev = m.yaw;
             c.pitch_rev = m.pitch;
             break;

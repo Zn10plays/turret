@@ -8,6 +8,7 @@ service:
 
 motion:
   driver: sim
+  check_position: false   # simulated motors start at 0 every time
 
 input:
   ps4_enabled: false    # the controller belongs to the real service

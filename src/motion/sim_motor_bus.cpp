@@ -6,6 +6,9 @@
 
 namespace turret {
 
+// How fast an axis catches up once it comes free, rev/s.
+constexpr double kLungeSpeed = 6.0;
+
 void SimMotorBus::Step(Motor& m, double dt) {
     MotorReply& r = m.r;
     m.since_cmd += dt;
@@ -14,6 +17,8 @@ void SimMotorBus::Step(Motor& m, double dt) {
     }
     if (r.mode != motor_mode::kPosition) {
         r.velocity = 0;
+        m.control = r.position;
+        m.control_velocity = 0;
         return;
     }
     const MotorCommand& c = m.cmd;
@@ -23,12 +28,22 @@ void SimMotorBus::Step(Motor& m, double dt) {
         left -= h;
         double want = c.velocity;
         if (!std::isnan(c.position)) {
-            const double err = c.position - r.position;
+            const double err = c.position - m.control;
             want = std::copysign(std::min(std::sqrt(2 * c.accel_limit * std::abs(err)), std::abs(err) / h), err);
         }
         want = std::clamp(want, -c.velocity_limit, c.velocity_limit);
-        r.velocity += std::clamp(want - r.velocity, -c.accel_limit * h, c.accel_limit * h);
-        r.position += r.velocity * h;
+        const double before = m.control;
+        m.control_velocity += std::clamp(want - m.control_velocity, -c.accel_limit * h, c.accel_limit * h);
+        m.control += m.control_velocity * h;
+        if (m.blocked) {
+            r.velocity = 0;
+        } else if (std::abs(before - r.position) > 1e-6) {
+            r.velocity = std::clamp((m.control - r.position) / h, -kLungeSpeed, kLungeSpeed);
+            r.position += r.velocity * h;
+        } else {
+            r.velocity = m.control_velocity;
+            r.position = m.control;
+        }
     }
 }
 
@@ -60,10 +75,22 @@ void SimMotorBus::Cycle(const std::vector<MotorCommand>& commands, std::vector<M
             m.r.mode = motor_mode::kPosition;  // fault/timeout latch until a Stop
         }
         replies->push_back(m.r);
+        if (m.restarted) replies->back().mode = motor_mode::kStopped;  // not started yet
+        m.restarted = false;
     }
 }
 
-void SimMotorBus::SetPosition(int id, double rev) { std::lock_guard<std::mutex> l(m_); motors_[id].r.position = rev; }
+void SimMotorBus::SetPosition(int id, double rev) { std::lock_guard<std::mutex> l(m_); motors_[id].r.position = motors_[id].control = rev; }
+void SimMotorBus::SetBlocked(int id, bool b) { std::lock_guard<std::mutex> l(m_); motors_[id].blocked = b; }
+void SimMotorBus::Restart(int id, double modulo) {
+    std::lock_guard<std::mutex> l(m_);
+    Motor& m = motors_[id];
+    m.restarted = true;
+    m.r.mode = motor_mode::kStopped;
+    m.r.fault = 0;
+    m.r.velocity = m.control_velocity = 0;
+    m.control = m.r.position = std::remainder(m.r.position, modulo);
+}
 void SimMotorBus::SetSilent(int id, bool s) { std::lock_guard<std::mutex> l(m_); motors_[id].silent = s; }
 void SimMotorBus::InjectFault(int id, int fault) {
     std::lock_guard<std::mutex> l(m_);

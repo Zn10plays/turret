@@ -36,7 +36,7 @@ add_test(NAME "deploy: install, deploy, rollback"
 turret_test(web_server LIBS turret_web)
 
 # The real turretd with simulated hardware, one test per scenario
-foreach(scenario no_camera one_camera two_cameras stop motion loans)
+foreach(scenario no_camera one_camera two_cameras stop motion loans position)
   add_test(NAME "system: ${scenario}" COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/system_test.py
     $<TARGET_FILE:turretd> $<TARGET_FILE:turretctl> ${scenario})
 endforeach()

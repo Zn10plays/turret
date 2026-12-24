@@ -33,6 +33,10 @@
 //   * targets are clamped to the travel limits;
 //   * measured position past a limit + trip_margin, a moteus fault, or lost
 //     CAN replies -> both motors stopped and the gimbal disarmed (a "trip");
+//   * the axis not where moteus is steering it (blocked), or much too fast,
+//     also trips: moteus would otherwise wind up and lunge when it comes free;
+//   * a motor that restarted by itself, or whose position jumped, trips and is
+//     reported by TakePositionLost(): it may no longer know where it is;
 //   * every command carries a watchdog timeout so moteus stops by itself if
 //     this program dies.
 
@@ -65,6 +69,7 @@ struct GimbalConfig {
     AxisConfig pitch;
     double trip_margin_rev = 0.03;
     double soft_limit_margin_rev = 0.01;
+    double max_slip_rev = 0.1;       // measured vs. intended position, trips beyond
     double hold_entry_speed = 0.02;  // rev/s, below this a stopped axis latches Hold
     double watchdog_timeout_s = 0.1;
     double control_rate_hz = 200.0;
@@ -117,8 +122,12 @@ public:
 
     // One control cycle: send commands (or stop frames when disarmed), read
     // replies, run safety checks. Call at a steady rate; it also feeds the
-    // moteus watchdog.
-    void Update();
+    // moteus watchdog. `dt_s`: measured time since the last call; 0 = exactly
+    // one period of control_rate_hz.
+    void Update(double dt_s = 0.0);
+
+    // Why the position readings can no longer be trusted, once; else empty.
+    std::string TakePositionLost();
 
     const AxisState& yaw() const { return yaw_.state; }
     const AxisState& pitch() const { return pitch_.state; }
@@ -136,6 +145,13 @@ private:
         double requested_velocity = 0.0;
         int missed_replies = 0;
         AxisState state;
+        double last_position = 0.0;    // from the last reply
+        double seconds_since_reply = 0.0;
+        // Where moteus is steering to right now ("control position"): it ramps
+        // along whether or not the axis follows.
+        double model_position = 0.0, model_velocity = 0.0;
+        int replies_since_arm = 0;
+        int overspeed_replies = 0;
     };
 
     void StepAxis(Axis& axis);
@@ -143,6 +159,8 @@ private:
     MotorCommand MakeCommand(const Axis& axis) const;
     void Cycle(const std::vector<MotorCommand>& commands);
     void CycleStop();
+    void AdvanceModel(Axis& axis, double dt) const;
+    void CheckReading(Axis& axis);
     void CheckSafety(Axis& axis);
     void Trip(const std::string& why);
     void EnterHold(Axis& axis);
@@ -154,6 +172,7 @@ private:
     bool armed_ = false;
     bool tripped_ = false;  // stop frames still to be sent for this trip
     std::string fault_message_;
+    std::string position_lost_;
     std::vector<MotorReply> replies_;
 };
 

@@ -35,6 +35,8 @@ struct MotionStatus {
     std::string fault;           // why Unavailable / Fault; in Safe: a refused arm or
                                  // why it was disarmed. May be set in any state.
     std::string loaned_to;       // when OnLoan
+    std::string confirm_position;  // non-empty: why the position must be confirmed
+                                 // before the gimbal can be armed
     bool simulated = false;
     AxisStatus yaw, pitch;
     SourceId active_source = SourceId::None;

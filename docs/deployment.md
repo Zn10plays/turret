@@ -8,7 +8,7 @@ never touches it.
 | `/opt/turret/bin`, `/opt/turret/web` | program and page of the current version |
 | `/opt/turret/releases` | the current and the previous version |
 | `/etc/turret/turret.yaml` | your config; upgrades never change it |
-| `/var/lib/turret` | presets, snapshots |
+| `/var/lib/turret` | presets, snapshots, last gimbal position |
 | `/run/turret` | loan socket, manual hotspot choice (cleared at reboot) |
 
 ## Install

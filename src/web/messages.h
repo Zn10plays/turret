@@ -15,7 +15,7 @@
 namespace turret::web {
 
 struct ClientMessage {
-    enum class Type { Unknown, Disarm, Ping, Acquire, Release, Jog, Arm, Home, Goto, Stream, Camera,
+    enum class Type { Unknown, Disarm, Ping, Acquire, Release, Jog, Arm, Home, Goto, ConfirmPosition, Stream, Camera,
                       Preset, PresetSave, PresetDelete, Snapshot, Hotspot };
     Type type = Type::Unknown;
     std::string id;             // as JSON, empty if the message had none

@@ -4,6 +4,7 @@
 #include <sched.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "turret/core/log.h"
@@ -39,6 +40,9 @@ AxisStatus ToStatus(const AxisState& s, const AxisConfig& c) {
     return out;
 }
 
+AxisPair Position(const Gimbal& g) { return {g.yaw().position, g.pitch().position}; }
+bool Online(const Gimbal& g) { return g.yaw().online && g.pitch().online; }
+
 std::vector<SourceId> Ids(const std::vector<ControlSource*>& sources) {
     std::vector<SourceId> ids;
     for (const ControlSource* s : sources) ids.push_back(s->id());
@@ -56,7 +60,7 @@ MotionController::MotionController(const MotionConfig& config, BusFactory open_b
                                    std::vector<ControlSource*> sources)
     : config_(config), open_bus_(std::move(open_bus)), store_(state), commands_(commands),
       sources_(std::move(sources)), arbiter_(Ids(sources_), config.lost_source_disarm_s),
-      inputs_(sources_.size()) {
+      inputs_(sources_.size()), guard_(config.position_file, config.check_position) {
     status_.simulated = config_.driver == "sim";
     status_.fault = "starting";
     status_.yaw = ToStatus({}, config_.gimbal.yaw);
@@ -154,6 +158,7 @@ void MotionController::CountCycle(Clock::time_point start, Clock::time_point end
 
 bool MotionController::Step(Clock::time_point now) {
     last_step_ = now;
+    stepped_ = true;
     bool timed = !ServeLoans(now);
     try {
         if (status_.state == MotionState::Unavailable && now >= next_open_) {
@@ -173,7 +178,13 @@ bool MotionController::Step(Clock::time_point now) {
 }
 
 void MotionController::Control(Clock::time_point now) {
-    const std::vector<MotionCommand> commands = commands_.Drain();
+    std::vector<MotionCommand> commands = commands_.Drain();
+    // Not a movement, so it does not concern the arbiter.
+    for (auto c = commands.begin(); c != commands.end();) {
+        if (c->type != MotionCommand::Type::ConfirmPosition) { ++c; continue; }
+        ConfirmPosition(*c);
+        c = commands.erase(c);
+    }
     for (size_t i = 0; i < sources_.size(); ++i) inputs_[i] = sources_[i]->Read(now);
     const bool was_armed = gimbal_ && gimbal_->armed();
     const Arbiter::Decision d = arbiter_.Step(now, inputs_, commands, was_armed);
@@ -199,6 +210,11 @@ void MotionController::Control(Clock::time_point now) {
         switch (c.type) {
             case MotionCommand::Type::Arm:
                 if (gimbal_->armed()) break;
+                if (!guard_.reason().empty()) {
+                    status_.fault = "arm refused: check and confirm the position first";
+                    LOG_WARN("motion") << status_.fault;
+                    break;
+                }
                 gimbal_->Arm();
                 if (gimbal_->armed()) {
                     status_.state = MotionState::Armed;
@@ -216,6 +232,7 @@ void MotionController::Control(Clock::time_point now) {
                 if (gimbal_->armed()) gimbal_->SetTarget(c.yaw_rev, c.pitch_rev);
                 break;
             case MotionCommand::Type::Disarm:
+            case MotionCommand::Type::ConfirmPosition:
                 break;  // handled above
         }
     }
@@ -223,7 +240,11 @@ void MotionController::Control(Clock::time_point now) {
 
     const bool armed = gimbal_->armed();
     status_.active_source = armed ? d.active : SourceId::None;
-    gimbal_->Update();
+    const bool first = last_update_ == Clock::time_point{};
+    gimbal_->Update(first ? 0.0 : std::chrono::duration<double>(now - last_update_).count());
+    last_update_ = now;
+    if (const std::string lost = gimbal_->TakePositionLost(); !lost.empty()) guard_.Lost(lost);
+    if (Online(*gimbal_)) guard_.Track(now, armed, Position(*gimbal_));
 
     if (armed && !gimbal_->armed()) {
         status_.state = MotionState::Fault;
@@ -243,6 +264,15 @@ void MotionController::Control(Clock::time_point now) {
             LOG_INFO("motion") << ToString(status_.active_source) << " took over from "
                                << ToString(previous);
         }
+    }
+}
+
+void MotionController::ConfirmPosition(const MotionCommand& c) {
+    if (!gimbal_ || gimbal_->armed() || !Online(*gimbal_) || guard_.reason().empty()) return;
+    if (guard_.Confirm({c.yaw_rev, c.pitch_rev}, Position(*gimbal_))) {
+        if (status_.state == MotionState::Safe) status_.fault.clear();
+    } else if (status_.state == MotionState::Safe) {
+        status_.fault = "not confirmed: the axes have moved, look again";
     }
 }
 
@@ -268,6 +298,8 @@ void MotionController::TryOpen(Clock::time_point now) {
         GoUnavailable(why);
         return;
     }
+    guard_.Opened(Position(*gimbal_));
+    last_update_ = {};
     // Opening takes a while; an Arm sent meanwhile was not meant for now.
     commands_.Drain();
     status_.state = MotionState::Safe;
@@ -288,6 +320,12 @@ void MotionController::CloseBus() {
             }
         } catch (...) {
             // Bus gone: the moteus watchdog stops the motors.
+        }
+        if (const std::string lost = gimbal_->TakePositionLost(); !lost.empty()) guard_.Lost(lost);
+        if (Online(*gimbal_)) {
+            const bool at_rest = std::abs(gimbal_->yaw().velocity) < 0.01 &&
+                                 std::abs(gimbal_->pitch().velocity) < 0.01;
+            guard_.Closing(at_rest, Position(*gimbal_));
         }
     }
     gimbal_.reset();
@@ -333,6 +371,8 @@ void MotionController::Reclaim() { RunLoanRequest(std::make_shared<LoanRequest>(
 void MotionController::RunLoanRequest(const std::shared_ptr<LoanRequest>& r) {
     std::unique_lock<std::mutex> l(m_);
     if (stop_) { r->why = "motion control is stopped"; return; }
+    // Between construction and Start() the state belongs to no thread yet.
+    if (!running_ && !stepped_) { r->why = "motion control is still starting"; return; }
     loans_.push_back(r);
     if (!running_) {  // no thread, so the caller drives Step() itself
         l.unlock();
@@ -399,12 +439,14 @@ bool MotionController::ServeLoans(Clock::time_point now) {
 void MotionController::Publish(Clock::time_point now, bool force) {
     const bool changed = status_.state != published_.state || status_.fault != published_.fault ||
                          status_.active_source != published_.active_source ||
-                         status_.loaned_to != published_.loaned_to;
+                         status_.loaned_to != published_.loaned_to ||
+                         guard_.reason() != published_.confirm_position;
     if (!force && !changed && now < next_publish_) return;
     if (gimbal_) {
         status_.yaw = ToStatus(gimbal_->yaw(), gimbal_->config().yaw);
         status_.pitch = ToStatus(gimbal_->pitch(), gimbal_->config().pitch);
     }
+    status_.confirm_position = guard_.reason();
     next_publish_ = now + kPublishPeriod;
     published_ = status_;
     store_.SetMotion(status_);

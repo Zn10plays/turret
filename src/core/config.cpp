@@ -85,9 +85,10 @@ void ReadAxis(Section s, AxisConfig& a) {
     s.Num("min_rev", a.min_rev, -L, L);
     s.Num("max_rev", a.max_rev, -L, L);
     if (a.min_rev >= a.max_rev) Fail(a.name + ": min_rev must be below max_rev");
-    s.Num("max_speed", a.max_speed, 0.001, 5);
-    s.Num("accel_limit", a.accel_limit, 0.01, 50);
-    s.Num("goto_speed", a.goto_speed, 0.001, 5);
+    s.Num("max_speed", a.max_speed, 0.001, 2);
+    s.Num("accel_limit", a.accel_limit, 0.01, 20);
+    s.Num("goto_speed", a.goto_speed, 0.001, 2);
+    if (a.goto_speed > a.max_speed) Fail(a.name + ": goto_speed must not be above max_speed");
     s.Num("max_torque", a.max_torque, 0.01, 10);
     s.Done();
 }
@@ -95,7 +96,7 @@ void ReadAxis(Section s, AxisConfig& a) {
 void ReadStick(Section s, StickProfile& p) {
     s.Num("gain", p.gain_rev_s, 0, 5);
     s.Num("max", p.max_rev_s, 0, 5);
-    s.Num("deadzone", p.deadzone, 0, 0.9);
+    s.Num("deadzone", p.deadzone, 0.01, 0.9);
     s.Num("expo", p.expo, 0, 1);
     s.Done();
 }
@@ -145,10 +146,12 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
         ReadAxis(s.Sub("yaw"), g.yaw);
         ReadAxis(s.Sub("pitch"), g.pitch);
         if (g.yaw.motor_id == g.pitch.motor_id) Fail("yaw and pitch have the same motor_id");
-        s.Num("control_rate_hz", g.control_rate_hz, 50, 500);
-        s.Num("watchdog_s", g.watchdog_timeout_s, 0.02, 0.5);
+        s.Num("control_rate_hz", g.control_rate_hz, 100, 500);
+        s.Num("watchdog_s", g.watchdog_timeout_s, 0.02, 0.2);
         s.Num("trip_margin_rev", g.trip_margin_rev, 0.001, 0.1);
-        s.Num("soft_limit_margin_rev", g.soft_limit_margin_rev, 0, 0.1);
+        s.Num("soft_limit_margin_rev", g.soft_limit_margin_rev, 0.005, 0.1);
+        s.Num("max_slip_rev", g.max_slip_rev, 0.02, 0.12);
+        s.Get("check_position", c.motion.check_position);
         s.Num("hold_entry_speed", g.hold_entry_speed, 0.001, 0.5);
         s.Num("lost_source_disarm_s", c.motion.lost_source_disarm_s, 0, 60);
         s.Num("retry_s", c.motion.retry_s, 0.1, 60);
@@ -222,6 +225,7 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
     c.web.root = Resolve(c.web.root, base_dir);
     c.cameras.snapshot_dir = Resolve(c.cameras.snapshot_dir, base_dir);
     c.service.state_dir = Resolve(c.service.state_dir, base_dir);
+    if (!c.service.state_dir.empty()) c.motion.position_file = c.service.state_dir + "/position";
     c.service.loan_socket = Resolve(c.service.loan_socket, base_dir);
     return c;
 }

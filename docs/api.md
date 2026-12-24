@@ -34,7 +34,8 @@ Text frames, one JSON object each.
 `state`, 10 times a second:
 ```json
 {"type":"state",
- "motion":{"state":"safe","fault":"","loaned_to":"","simulated":false,
+ "motion":{"state":"safe","fault":"","loaned_to":"",
+   "confirm_position":"","simulated":false,
    "source":"none","loop_hz":200.0,"loop_worst_ms":1.2,"overruns":0,
    "yaw":{"online":true,"position":0.01,"velocity":0,"torque":0,"temperature":30,
           "voltage":24,"command_velocity":0,"target":0,"min":-0.5,"max":0.5,
@@ -53,6 +54,8 @@ Text frames, one JSON object each.
    "addresses":[{"interface":"eth0","ip":"192.168.50.2"}]}}
 ```
 - `motion.state`: `unavailable`, `safe`, `armed`, `fault`, `on_loan`
+- `motion.confirm_position`: not empty = why the position must be confirmed before
+  the gimbal can be armed
 - `motion.source`: `none`, `ps4`, `web`, `tracker`
 - `vision.mode`: `none`, `mono`, `stereo`; `vision.sync`: `none`, `cable`,
   `software`, `not-synced`; camera `state`: `absent`, `idle`, `streaming`, `error`
@@ -78,6 +81,7 @@ finished. Camera and network results can arrive after later control results.
 | `{"type":"arm"}` | yes | |
 | `{"type":"home"}` | yes | |
 | `{"type":"goto","yaw":0.1,"pitch":0}` | yes | revolutions |
+| `{"type":"confirm_position","yaw":0.1,"pitch":0}` | yes | the operator checked that these readings are right; ignored if the axes are elsewhere by now |
 | `{"type":"stream","on":true}` | no | cameras on/off |
 | `{"type":"camera","camera":"right","settings":{...}}` | no | any of `width height offset_x offset_y exposure_us gain_db frame_rate_hz auto_exposure`; `camera` "" = all |
 | `{"type":"preset","name":"fast"}` | no | |

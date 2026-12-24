@@ -87,7 +87,9 @@ class Ws:
 
 
 class Turret:
-    def __init__(self, cams, extra=""):
+    running = []
+
+    def __init__(self, cams, extra="", motion=", check_position: false"):
         self.dir = tempfile.TemporaryDirectory(prefix="turret-system-")
         d = self.dir.name
         with socket.socket() as s:
@@ -96,11 +98,12 @@ class Turret:
         self.sock = f"{d}/loan.sock"
         with open(f"{d}/c.yaml", "w") as f:
             f.write(f"service: {{name: test, loan_socket: {self.sock}, state_dir: {d}/state}}\n"
-                    f"motion: {{driver: sim, lost_source_disarm_s: 1}}\ninput: {{ps4_enabled: false}}\n"
+                    f"motion: {{driver: sim, lost_source_disarm_s: 1{motion}}}\ninput: {{ps4_enabled: false}}\n"
                     f"cameras: {{driver: sim, sim_count: {cams}, snapshot_dir: {d}/snap, snapshot_min_free_mb: 1}}\n"
                     f"web: {{port: {self.port}, bind: 127.0.0.1, root: {ROOT}/web}}\n{extra}")
         self.log = open(f"{d}/log", "w+")
         self.proc = subprocess.Popen([TURRETD, "--config", f"{d}/c.yaml"], stderr=self.log, stdout=self.log)
+        Turret.running.append(self.proc)
         for _ in range(100):
             assert self.proc.poll() is None, self.output()
             try:
@@ -132,6 +135,26 @@ class Turret:
         assert self.proc.wait(10) == 0, self.output()
         assert time.monotonic() - t0 < 6, "slow shutdown"
         assert "stopped" in self.output()
+
+
+def position():
+    """The position check: refused until confirmed, and only once."""
+    t = Turret(0, motion="")
+    w = Ws(t.port)
+    w.until("motors", lambda s: s["motion"]["state"] == "safe" and s["motion"]["confirm_position"])
+    assert not w.ask(type="confirm_position", yaw=0, pitch=0)["ok"]   # needs control
+    assert w.ask(type="acquire")["ok"]
+    time.sleep(0.1)
+    w.ask(type="arm")
+    w.until("refused", lambda s: "confirm" in s["motion"]["fault"])
+    assert w.state["motion"]["state"] == "safe"
+    assert not w.ask(type="confirm_position")["ok"]
+    assert w.ask(type="confirm_position", yaw=0, pitch=0)["ok"]
+    w.until("confirmed", lambda s: not s["motion"]["confirm_position"])
+    arm(w)
+    t.stop()
+    assert os.path.exists(f"{t.dir.name}/state/position"), t.output()
+    return "refused, confirmed, saved"
 
 
 def arm(w):
@@ -288,7 +311,7 @@ def loans():
 
 
 SCENARIOS = {"no_camera": lambda: cameras(0), "one_camera": lambda: cameras(1), "two_cameras": lambda: cameras(2),
-             "stop": stop_under_load, "motion": motion, "loans": loans}
+             "stop": stop_under_load, "motion": motion, "loans": loans, "position": position}
 
 if __name__ == "__main__":
     wanted = sys.argv[3:] or list(SCENARIOS)
@@ -302,5 +325,7 @@ if __name__ == "__main__":
             except Exception as e:
                 failed += 1
                 print(f"FAIL  {name}: {type(e).__name__}: {e}")
+    for p in Turret.running:                     # a failed scenario leaves its own behind
+        if p.poll() is None: p.kill()
     sys.stdout.flush()
     os._exit(1 if failed else 0)

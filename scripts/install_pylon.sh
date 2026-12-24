@@ -109,5 +109,5 @@ echo "==> Done."
 cat /opt/pylon/share/pylon/version.txt 2>/dev/null || ls /opt/pylon
 echo "usbfs_memory_mb is now $(cat /sys/module/usbcore/parameters/usbfs_memory_mb)"
 echo
-echo "Next:  scripts/dev_build.sh      (look for 'Basler pylon support: ON')"
-echo "       ./build/camera_probe                  (should list the acA2000-165um)"
+echo "Next:  scripts/dev_build.sh"
+echo "       build/apps/camera_probe      (should list the acA2000-165um)"
