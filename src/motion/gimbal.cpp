@@ -91,22 +91,22 @@ void Gimbal::Cycle(const std::vector<MotorCommand>& commands) {
 // Lifecycle
 // ---------------------------------------------------------------------
 
-bool Gimbal::Initialize() {
+bool Gimbal::Initialize(int attempts) {
     // Stop frames clear latched faults and give us positions.
-    for (int attempt = 0; attempt < 10; ++attempt) {
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        if (attempt > 0) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         CycleStop();
         if (yaw_.state.online && pitch_.state.online) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 
-    for (Axis* a : {&yaw_, &pitch_}) {
-        if (!a->state.online) {
-            fault_message_ = a->config.name + " motor (id " + std::to_string(a->config.motor_id) +
-                             ") not responding on CAN bus " + std::to_string(a->config.can_bus);
-            return false;
-        }
-    }
     fault_message_.clear();
+    for (Axis* a : {&yaw_, &pitch_}) {
+        if (a->state.online) continue;
+        if (!fault_message_.empty()) fault_message_ += "; ";
+        fault_message_ += a->config.name + " motor (id " + std::to_string(a->config.motor_id) +
+                          ") not responding on CAN bus " + std::to_string(a->config.can_bus);
+    }
+    if (!fault_message_.empty()) return false;
     for (Axis* a : {&yaw_, &pitch_}) {
         a->state.target = a->state.position;
         a->missed_replies = 0;
@@ -118,12 +118,14 @@ bool Gimbal::Initialize() {
 }
 
 void Gimbal::Arm() {
+    if (armed_) return;  // re-latching Hold here would jerk a moving axis
     for (Axis* a : {&yaw_, &pitch_}) {
         const AxisState& s = a->state;
-        if (!s.online) { Trip(a->config.name + " offline, cannot arm"); return; }
+        if (!s.online) { fault_message_ = a->config.name + " offline, cannot arm"; return; }
         if (!std::isfinite(s.position) || s.position < a->config.min_rev - config_.trip_margin_rev ||
             s.position > a->config.max_rev + config_.trip_margin_rev) {
-            Trip(a->config.name + " outside travel limits, cannot arm");
+            fault_message_ = a->config.name + " outside travel limits (at " +
+                             std::to_string(s.position) + " rev), cannot arm";
             return;
         }
     }
@@ -137,10 +139,21 @@ void Gimbal::Arm() {
 
 void Gimbal::Disarm() { armed_ = false; }
 
+// Only records the trip: Update() sends the stop frames, so nothing that fails
+// on the bus can get in the way of being disarmed.
 void Gimbal::Trip(const std::string& why) {
-    if (armed_ || fault_message_.empty()) fault_message_ = why;
+    if (!armed_) return;
+    fault_message_ = why;
     armed_ = false;
-    CycleStop();
+    tripped_ = true;
+}
+
+bool Gimbal::responding() const {
+    return yaw_.missed_replies <= kMaxMissedReplies && pitch_.missed_replies <= kMaxMissedReplies;
+}
+
+bool Gimbal::healthy() const {
+    return responding() && !IsFaultMode(yaw_.state.mode) && !IsFaultMode(pitch_.state.mode);
 }
 
 // ---------------------------------------------------------------------
@@ -161,6 +174,14 @@ void Gimbal::SetTarget(double yaw_rev, double pitch_rev) {
     pitch_.state.control = ControlMode::Goto;
 }
 
+void Gimbal::Brake() {
+    for (Axis* a : {&yaw_, &pitch_}) {
+        a->requested_velocity = 0.0;
+        // Velocity mode at zero decelerates, then latches Hold by itself.
+        if (a->state.control == ControlMode::Goto) a->state.control = ControlMode::Velocity;
+    }
+}
+
 // ---------------------------------------------------------------------
 // Per-axis control logic
 // ---------------------------------------------------------------------
@@ -176,7 +197,10 @@ void Gimbal::EnterHold(Axis& axis) {
 // reaching the travel limit it is heading toward: v_max = sqrt(2 * a * d).
 double Gimbal::SoftLimit(const Axis& axis, double v) const {
     const AxisConfig& c = axis.config;
-    const double pos = axis.state.position;
+    // While replies are missing the axis keeps moving: assume it did as told,
+    // or it could be well past the braking point before the trip.
+    const double pos = axis.state.position +
+                       axis.state.command_velocity * axis.missed_replies / config_.control_rate_hz;
     const double a = c.accel_limit * kBrakeAccelFraction;
 
     if (v > 0.0) {
@@ -203,13 +227,18 @@ void Gimbal::StepAxis(Axis& axis) {
         s.command_velocity = v;
         return;
     }
+    // Pushing against a limit still cancels a Goto that leads away from it.
+    if (axis.requested_velocity != 0.0 && s.control == ControlMode::Goto) {
+        s.control = ControlMode::Velocity;
+    }
 
     switch (s.control) {
         case ControlMode::Velocity:
             s.command_velocity = 0.0;  // decelerate (moteus ramps at accel_limit)
-            if (std::abs(s.velocity) < config_.hold_entry_speed) EnterHold(axis);
+            if (s.online && std::abs(s.velocity) < config_.hold_entry_speed) EnterHold(axis);
             break;
         case ControlMode::Goto:
+            s.command_velocity = 0.0;
             if (std::abs(s.position - s.target) < kGotoTolerance &&
                 std::abs(s.velocity) < config_.hold_entry_speed) {
                 s.control = ControlMode::Hold;  // keep the exact target as hold point
@@ -278,29 +307,35 @@ void Gimbal::CheckSafety(Axis& axis) {
 // ---------------------------------------------------------------------
 
 void Gimbal::Update() {
-    if (armed_) {
-        StepAxis(yaw_);
-        StepAxis(pitch_);
-        Cycle({MakeCommand(yaw_), MakeCommand(pitch_)});
-    } else {
-        // Keep querying so telemetry stays live; motors stay stopped.
-        CycleStop();
-        for (Axis* a : {&yaw_, &pitch_}) {
-            a->state.control = ControlMode::Hold;
-            a->state.command_velocity = 0.0;
+    try {
+        if (armed_) {
+            StepAxis(yaw_);
+            StepAxis(pitch_);
+            Cycle({MakeCommand(yaw_), MakeCommand(pitch_)});
+        } else {
+            // Keep querying so telemetry stays live; motors stay stopped.
+            CycleStop();
+            for (Axis* a : {&yaw_, &pitch_}) {
+                a->state.control = ControlMode::Hold;
+                a->state.command_velocity = 0.0;
+            }
         }
+        for (Axis* a : {&yaw_, &pitch_}) {
+            a->missed_replies = a->state.online ? 0 : a->missed_replies + 1;
+        }
+
+        for (Axis* a : {&yaw_, &pitch_}) {
+            if (a->missed_replies > kMaxMissedReplies) Trip(a->config.name + " motor stopped replying");
+            CheckSafety(*a);
+        }
+        if (tripped_) {
+            tripped_ = false;
+            CycleStop();  // now, not one period later
+        }
+    } catch (...) {
+        armed_ = false;
+        throw;
     }
-
-    for (Axis* a : {&yaw_, &pitch_}) {
-        a->missed_replies = a->state.online ? 0 : a->missed_replies + 1;
-    }
-    if (!armed_) return;
-
-    if (yaw_.missed_replies > kMaxMissedReplies) { Trip("yaw motor stopped replying"); return; }
-    if (pitch_.missed_replies > kMaxMissedReplies) { Trip("pitch motor stopped replying"); return; }
-
-    CheckSafety(yaw_);
-    if (armed_) CheckSafety(pitch_);
 }
 
 }  // namespace turret
