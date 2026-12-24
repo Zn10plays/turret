@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -165,17 +166,23 @@ bool Eventually(F f, std::chrono::milliseconds limit = 2000ms) {
 
 class Raw {
 public:
-    explicit Raw(int port, int timeout_s = 5) {
+    // Any 127.x.x.x works as a source address, to look like different computers.
+    explicit Raw(int port, int timeout_s = 5, const char* from = "127.0.0.1") {
         fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_port = htons(static_cast<uint16_t>(port));
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sockaddr_in source{};
+        source.sin_family = AF_INET;
+        ::inet_pton(AF_INET, from, &source.sin_addr);
+        ::bind(fd_, reinterpret_cast<sockaddr*>(&source), sizeof(source));
         const timeval tv{timeout_s, 0};
         ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         connected_ = ::connect(fd_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0;
     }
     ~Raw() { Close(); }
+    Raw& operator=(Raw&& o) noexcept { Close(); fd_ = o.fd_; connected_ = o.connected_; o.fd_ = -1; return *this; }
     Raw(Raw&& o) noexcept : fd_(o.fd_), connected_(o.connected_) { o.fd_ = -1; }
     void Close() { if (fd_ >= 0) ::close(fd_); fd_ = -1; }
     bool connected() const { return connected_; }
@@ -540,6 +547,7 @@ TEST_CASE("video stream and single frames") {
         CHECK(rig.video.viewers == 1);
     }
     CHECK(Eventually([&] { return rig.video.viewers == 0; }));
+    CHECK(Get(rig, "/frame/left?t=123").status == 200);
     const Response f = Get(rig, "/frame/left");
     CHECK((f.status == 200 && f.body.size() == 50000 && f.Has("Content-Type: image/jpeg")));
     CHECK(Get(rig, "/stream/up").status == 404);
@@ -557,14 +565,24 @@ TEST_CASE("viewers are limited and leave no trace") {
     {
         std::vector<Raw> v;
         for (int i = 0; i < 8; ++i) {
-            v.emplace_back(rig.port());
+            if (i == 4) CHECK(Get(rig, "/stream/left").status == 503);  // too many for one address
+            v.emplace_back(rig.port(), 5, i < 4 ? "127.0.0.1" : "127.0.0.2");
             v.back().Send("GET /stream/left HTTP/1.1\r\nHost: pi\r\n\r\n");
             CHECK(v.back().Recv().find("200") != std::string::npos);
         }
         CHECK(Eventually([&] { return rig.video.viewers == 8; }));
-        CHECK(Get(rig, "/stream/left").status == 503);
+        Raw other(rig.port(), 5, "127.0.0.3");
+        other.Send("GET /stream/left HTTP/1.1\r\nHost: pi\r\n\r\n");
+        CHECK(other.Recv().find("503") != std::string::npos);
+        // Reloading a page: closing old streams makes room at once.
+        for (int i = 0; i < 4; ++i) v[i].Close();
+        for (int i = 0; i < 4; ++i) {
+            v[i] = Raw(rig.port());
+            v[i].Send("GET /stream/left?t=" + std::to_string(i) + " HTTP/1.1\r\nHost: pi\r\n\r\n");
+            CHECK(v[i].Recv().find("200") != std::string::npos);
+        }
     }
-    CHECK(Eventually([&] { return rig.video.viewers == 0; }));
+    CHECK(Eventually([&] { return rig.video.viewers == 0; }, 600ms));
     rig.video.images = true;
     CHECK(Eventually([&] { return Get(rig, "/frame/left").status == 200; }));
 }
@@ -611,6 +629,7 @@ TEST_CASE("control is needed to move, not to stop") {
     CHECK(Stopped(rig.motion));
 
     CHECK(a.Do(R"("type":"acquire")") == "");
+    CHECK(a.Do(R"("type":"acquire")") == "");  // again: already ours
     CHECK(a.Do(R"("type":"arm")") == "");
     CHECK(a.Do(R"("type":"home")") == "");
     CHECK(a.Do(R"("type":"goto","yaw":0.1,"pitch":-0.2)") == "");
@@ -825,6 +844,88 @@ TEST_CASE("stop does not wait for slow dependencies or stalled clients") {
     CHECK(Stopped(rig.motion));
 }
 
+TEST_CASE("one browser with streams, a stalled WebSocket and a STOP") {
+    Rig rig;
+    Ws stalled(rig.port());  // never reads
+    std::vector<Raw> streams;
+    for (int i = 0; i < 4; ++i) {
+        streams.emplace_back(rig.port());
+        streams.back().Send("GET /stream/left?t=1 HTTP/1.1\r\nHost: pi\r\n\r\n");
+    }
+    std::atomic<bool> done{false};
+    std::vector<std::thread> readers;
+    for (Raw& s : streams) readers.emplace_back([&] { while (!done && !s.Recv().empty()) {} });
+    std::this_thread::sleep_for(200ms);
+    for (int i = 0; i < 20; ++i) {
+        const auto start = Clock::now();
+        CHECK(Request(rig, "POST", "/api/stop").status == 200);
+        CHECK(Stopped(rig.motion));  // queued before the reply
+        CHECK(Clock::now() - start < 150ms);
+    }
+    done = true;
+    for (auto& t : readers) t.join();
+}
+
+TEST_CASE("state arrives without gaps while others are slow") {
+    Rig rig;
+    rig.network.gate.Close();
+    rig.cameras.gate.Close();
+    Ws stalled(rig.port()), a(rig.port());
+    a.Send(R"({"type":"snapshot"})");
+    Raw stream(rig.port());
+    stream.Send("GET /stream/left HTTP/1.1\r\nHost: pi\r\n\r\n");
+    a.NextOf("state");
+    const auto start = Clock::now();
+    auto last = start;
+    std::chrono::steady_clock::duration gap{};
+    for (int i = 0; i < 30; ++i) {
+        REQUIRE_FALSE(a.NextOf("state").empty());
+        gap = std::max(gap, Clock::now() - last);
+        last = Clock::now();
+    }
+    CHECK(gap < 500ms);
+    CHECK(last - start > 2500ms);
+    CHECK(last - start < 3600ms);
+}
+
+TEST_CASE("blocked logging holds up neither state nor a stop") {
+    Rig rig;
+    Ws a(rig.port());
+    CHECK(a.Do(R"("type":"acquire")") == "");
+    // stderr becomes a full pipe, so the next Log() blocks holding its lock.
+    int pipe_fd[2];
+    REQUIRE(::pipe(pipe_fd) == 0);
+    const int saved = ::dup(2);
+    ::fcntl(pipe_fd[1], F_SETFL, O_NONBLOCK);
+    const std::string junk(4096, 'x');
+    while (::write(pipe_fd[1], junk.data(), junk.size()) > 0) {}
+    ::fcntl(pipe_fd[1], F_SETFL, 0);
+    ::dup2(pipe_fd[1], 2);
+    std::thread logger([] { LOG_INFO("test") << "stuck"; });
+    std::this_thread::sleep_for(300ms);
+
+    const auto start = Clock::now();
+    int states = 0;
+    for (; states < 10 && !a.NextOf("state", 1000ms).empty(); ++states) {}
+    const auto took = Clock::now() - start;
+    const std::string disarm = a.Do(R"("type":"disarm")");
+    const int stop = Request(rig, "POST", "/api/stop").status;
+    const auto commands = rig.motion.Drain().size();
+
+    ::dup2(saved, 2);
+    ::close(pipe_fd[1]);
+    char sink[65536];
+    while (::read(pipe_fd[0], sink, sizeof(sink)) > 0) {}
+    ::close(pipe_fd[0]);
+    ::close(saved);
+    logger.join();
+    CHECK(states == 10);
+    CHECK(took < 1800ms);
+    CHECK(disarm == "");
+    CHECK(stop == 200);
+    CHECK(commands == 2);
+}
+
 TEST_CASE("stop works at the connection limit") {
     Rig rig;
     std::vector<std::unique_ptr<Ws>> clients;
@@ -855,7 +956,7 @@ TEST_CASE("shutting down with everything open") {
     CHECK(a.Do(R"("type":"acquire")") == "");
     std::vector<Raw> open;
     for (int i = 0; i < 9; ++i) {
-        open.emplace_back(rig.port());
+        open.emplace_back(rig.port(), 5, i % 2 ? "127.0.0.1" : "127.0.0.2");
         open.back().Send(i == 0 ? "GET / HT" : "GET /stream/left HTTP/1.1\r\nHost: pi\r\n\r\n");
     }
     REQUIRE(Eventually([&] { return rig.video.viewers == 8; }));

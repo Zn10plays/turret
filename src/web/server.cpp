@@ -7,7 +7,9 @@
 // handled in the order they arrive.
 //
 //   io        sockets, WebSocket messages, HTTP routing
-//   tick      10 Hz: copies state and logs, serialises them once for everybody
+//   tick      10 Hz: copies the state, serialises it once for everybody
+//   logs      writes our log lines and collects everybody's for the page. Apart
+//             from tick because Log() blocks while stderr does.
 //   cameras   CameraService calls, in order
 //   network   NetworkControl calls, and caches its status
 //   files     static files, snapshots
@@ -52,6 +54,10 @@ constexpr size_t kMaxBusy = 48;
 // the oldest connection that has not sent its request yet is dropped.
 constexpr size_t kMaxConnections = 64;
 constexpr size_t kMaxVideo = 8;
+// Browsers open about 6 connections per host, and streams never end: leave some
+// for everything else, or a STOP sent by POST would wait inside the browser.
+constexpr size_t kMaxVideoPerAddress = 4;
+constexpr size_t kMaxVideoThreads = 12;  // includes cancelled ones about to end
 constexpr size_t kMaxMessage = 16 * 1024;
 constexpr size_t kMaxHeader = 16 * 1024;
 constexpr size_t kFileChunk = 64 * 1024;
@@ -157,7 +163,9 @@ struct Server::Impl {
     // io thread
     void Accept();
     void Housekeeping();
-    void OnTick(std::shared_ptr<const StateParts> parts, std::vector<LogItem> logs);
+    void OnTick(std::shared_ptr<const StateParts> parts);
+    void OnLogs(std::vector<LogItem> added);
+    void PumpAll();
     size_t BusyCount() const;
     uint64_t Holder() const { return deps.source ? deps.source->holder() : 0; }
     bool Disarm() {
@@ -167,12 +175,13 @@ struct Server::Impl {
     }
     bool StartVideo(uint64_t conn, const std::string& camera, bool once, std::shared_ptr<Viewer>* viewer);
     void ReapVideo();
-    // Logging writes to stderr, which can block: leave it to the tick thread.
+    // Logging writes to stderr, which can block: leave it to the logs thread.
     // Limited per message kind, so that nobody can flood the log.
     void Note(LogLevel level, const char* kind, const std::string& text);
 
     // other threads
     void Tick();
+    void CollectLogs();
     void PollNetwork();
     void VideoLoop(VideoThread* self, uint64_t conn, std::string camera, bool once);
     template <typename T, typename F>
@@ -206,9 +215,9 @@ struct Server::Impl {
 
     std::mutex network_mutex;
     NetworkStatus network;
-    uint64_t last_log = 0;  // tick thread
+    uint64_t last_log = 0;  // logs thread
 
-    std::unique_ptr<Worker> tick_worker, camera_worker, network_worker, file_worker;
+    std::unique_ptr<Worker> tick_worker, log_worker, camera_worker, network_worker, file_worker;
     std::thread io_thread;
 };
 
@@ -218,6 +227,8 @@ struct Server::Impl {
 struct Server::Impl::HttpConn : Conn {
     HttpConn(Impl& i, uint64_t n, tcp::socket s) : Conn(i, n), socket(std::move(s)) {
         parser.header_limit(kMaxHeader);
+        Error ec;
+        address = socket.remote_endpoint(ec).address();
         deadline = Clock::now() + kRequestTimeout;
     }
     std::shared_ptr<HttpConn> Self() { return std::static_pointer_cast<HttpConn>(shared_from_this()); }
@@ -258,6 +269,7 @@ struct Server::Impl::HttpConn : Conn {
     beast::flat_buffer buffer{kMaxHeader + 4096};
     http::request_parser<http::empty_body> parser;
     std::optional<Authority> host;
+    net::ip::address address;
     bool head_only = false, watching = false;
     std::string head, body;
     std::shared_ptr<const std::vector<unsigned char>> image;
@@ -269,7 +281,7 @@ struct Server::Impl::HttpConn : Conn {
 
 std::string Server::Impl::HttpConn::Head(int status, const std::string& type, const std::string& extra) const {
     // Safari before 15.4 does not count ws: as 'self'; CSP has no IPv6 syntax.
-    const std::string ws = host && !host->ipv6 ? " ws://" + host->ToString() : "";
+    const std::string ws = host && !host->ipv6 ? " ws://" + host->ToString() : " ws:";
     return "HTTP/1.1 " + std::to_string(status) + " " +
            std::string(http::obsolete_reason(static_cast<http::status>(status))) +
            "\r\nContent-Type: " + type + "\r\n" + extra +
@@ -455,6 +467,14 @@ void Server::Impl::HttpConn::OnChunk(std::string chunk) {
 
 void Server::Impl::HttpConn::ServeVideo(const std::string& camera, bool once) {
     if (!impl.deps.video) return Fail(503, "video is not available");
+    size_t all = 0, same = 0;
+    for (const auto& c : impl.conns) {
+        const auto* other = dynamic_cast<const HttpConn*>(c.second.get());
+        if (!other || !other->viewer || other->phase != Phase::Busy) continue;
+        ++all;
+        same += other->address == address;
+    }
+    if (all >= kMaxVideo || same >= kMaxVideoPerAddress) return Fail(503, "too many video viewers");
     if (!impl.StartVideo(id, camera, once, &viewer)) return Fail(503, "too many video viewers");
     deadline = Clock::time_point::max();
     WatchPeer();
@@ -776,33 +796,43 @@ void Server::Impl::Housekeeping() {
     });
 }
 
-void Server::Impl::OnTick(std::shared_ptr<const StateParts> parts, std::vector<LogItem> added) {
+void Server::Impl::OnTick(std::shared_ptr<const StateParts> parts) {
     state = std::move(parts);
-    for (auto& l : added) logs.push_back(std::move(l));
-    while (logs.size() > kMaxLogs) logs.pop_front();
-    const auto all = conns;
-    for (const auto& c : all) {
-        if (auto* ws = dynamic_cast<WsClient*>(c.second.get())) {
-            ws->state = state;
-            ws->Pump();
-        }
-    }
+    for (const auto& c : conns)
+        if (auto* ws = dynamic_cast<WsClient*>(c.second.get())) ws->state = state;
+    PumpAll();
 }
 
-void Server::Impl::Tick() {
+void Server::Impl::OnLogs(std::vector<LogItem> added) {
+    for (auto& l : added) logs.push_back(std::move(l));
+    while (logs.size() > kMaxLogs) logs.pop_front();
+    PumpAll();
+}
+
+void Server::Impl::PumpAll() {
+    const auto all = conns;
+    for (const auto& c : all)
+        if (auto* ws = dynamic_cast<WsClient*>(c.second.get())) ws->Pump();
+}
+
+void Server::Impl::CollectLogs() {
     std::vector<std::pair<LogLevel, std::string>> lines;
     { std::lock_guard<std::mutex> l(notes_mutex); lines.swap(notes); }
     for (const auto& line : lines) Log(line.first, "web", line.second);
-
-    NetworkStatus n;
-    { std::lock_guard<std::mutex> l(network_mutex); n = network; }
-    auto parts = std::make_shared<const StateParts>(StateJson(deps.state ? deps.state->Get() : SystemState{}, n));
     std::vector<LogItem> added;
     for (const LogEntry& e : RecentLogs(last_log, kMaxLogs)) {
         added.push_back({e.seq, LogEntryJson(e)});
         last_log = e.seq;
     }
-    net::post(io, [this, parts, added = std::move(added)]() mutable { OnTick(parts, std::move(added)); });
+    if (added.empty()) return;
+    net::post(io, [this, added = std::move(added)]() mutable { OnLogs(std::move(added)); });
+}
+
+void Server::Impl::Tick() {
+    NetworkStatus n;
+    { std::lock_guard<std::mutex> l(network_mutex); n = network; }
+    auto parts = std::make_shared<const StateParts>(StateJson(deps.state ? deps.state->Get() : SystemState{}, n));
+    net::post(io, [this, parts] { OnTick(parts); });
 }
 
 void Server::Impl::PollNetwork() {
@@ -822,7 +852,7 @@ void Server::Impl::Note(LogLevel level, const char* kind, const std::string& tex
 
 bool Server::Impl::StartVideo(uint64_t conn, const std::string& camera, bool once, std::shared_ptr<Viewer>* viewer) {
     ReapVideo();
-    if (videos.size() >= kMaxVideo) return false;
+    if (videos.size() >= kMaxVideoThreads) return false;
     VideoThread& v = videos.emplace_back();
     try {
         v.thread = std::thread(&Impl::VideoLoop, this, &v, conn, camera, once);
@@ -922,6 +952,7 @@ bool Server::Impl::Start(std::string* error) {
     file_worker = std::make_unique<Worker>(2, 128);
     camera_worker = std::make_unique<Worker>(1, 64);
     network_worker = deps.network ? std::make_unique<Worker>(1, 16, 1000ms, [this] { PollNetwork(); }) : nullptr;
+    log_worker = std::make_unique<Worker>(1, 1, 100ms, [this] { CollectLogs(); });
     tick_worker = std::make_unique<Worker>(1, 1, 100ms, [this] { Tick(); });
     io_thread = std::thread([this] {
         // An exception (out of memory, say) must not end the thread that
@@ -944,7 +975,7 @@ void Server::Impl::Stop() {
     std::lock_guard<std::mutex> l(lifecycle);
     if (!started || stopped) return;
     stopped = true;
-    for (Worker* w : {tick_worker.get(), camera_worker.get(), network_worker.get(), file_worker.get()})
+    for (Worker* w : {tick_worker.get(), log_worker.get(), camera_worker.get(), network_worker.get(), file_worker.get()})
         if (w) w->RequestStop();
     net::post(io, [this] {
         Error ec;
@@ -958,6 +989,7 @@ void Server::Impl::Stop() {
     for (VideoThread& v : videos) v.thread.join();
     videos.clear();
     tick_worker.reset();
+    log_worker.reset();
     camera_worker.reset();
     network_worker.reset();
     file_worker.reset();
