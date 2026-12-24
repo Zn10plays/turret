@@ -4,6 +4,7 @@
 // as moteus reports them, no direction or offset applied.
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace turret {
@@ -39,5 +40,10 @@ public:
     virtual void Cycle(const std::vector<MotorCommand>& commands,
                        std::vector<MotorReply>* replies) = 0;
 };
+
+// Open the bus for a motion.driver value: "moteus" or "sim". Throws
+// std::runtime_error with a readable reason if it cannot ("none", unknown
+// driver, built without moteus, no pi3hat, hat in use, ...).
+std::unique_ptr<MotorBus> OpenMotorBus(const std::string& driver);
 
 }  // namespace turret
