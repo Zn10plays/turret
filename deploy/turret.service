@@ -1,0 +1,51 @@
+[Unit]
+Description=Turret (camera gimbal)
+# Never give up restarting; RestartMaxDelaySec keeps a crash loop slow.
+# There is deliberately no network dependency: it must start without one.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/opt/turret/bin/turretd --config /etc/turret/turret.yaml
+Restart=always
+# Longer than turretctl gives a borrower's program to end (1.5 s), so two
+# programs never drive the motors at once.
+RestartSec=3
+RestartSteps=5
+RestartMaxDelaySec=30
+WatchdogSec=10
+TimeoutStartSec=30
+TimeoutStopSec=20
+# Only turretd gets the stop signal: it disarms first, then stops the rest.
+KillMode=mixed
+OOMScoreAdjust=-500
+
+StateDirectory=turret
+WorkingDirectory=/var/lib/turret
+# pylon keeps its camera description cache in $HOME.
+Environment=HOME=/var/lib/turret
+# Preserved: holds the loan lock and the manual hotspot choice.
+RuntimeDirectory=turret
+RuntimeDirectoryPreserve=yes
+
+# Root, because the pi3hat driver maps /dev/mem. No PrivateDevices, ProtectClock,
+# DeviceAllow or RestrictRealtime: they would block /dev/mem, SPI, USB cameras,
+# the controller, or the real-time motor loop.
+LimitRTPRIO=99
+LimitMEMLOCK=infinity
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+# Netlink: USB hotplug and the address list. Unix: D-Bus for nmcli.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

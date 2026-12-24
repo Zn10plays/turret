@@ -1,0 +1,19 @@
+[Unit]
+Description=Turret fallback hotspot (when there is no Wi-Fi)
+After=NetworkManager.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/turret/bin/turret-hotspot-watch
+Restart=always
+RestartSec=5
+# Shared with turret.service; kept so that a manual choice outlives restarts.
+RuntimeDirectory=turret
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

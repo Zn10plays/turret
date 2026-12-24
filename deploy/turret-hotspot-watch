@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Brings up the fallback hotspot when the Pi has no Wi-Fi. Runs as its own
+# service (turret-hotspot.service), so it works even if turretd does not.
+#
+#   no Wi-Fi for 45 s             -> hotspot on
+#   hotspot unused for 10 min     -> try known Wi-Fi for 45 s, else hotspot again
+#   someone chose the hotspot     -> keep it until they change it, or a reboot
+#
+# It only ever touches the hotspot profile, and does nothing while Wi-Fi is
+# connected (with or without internet) or switched off.
+set -u
+export LC_ALL=C
+
+wifi_if=${TURRET_WIFI_IF:-wlan0}
+hotspot=${TURRET_HOTSPOT:-turret-hotspot}
+choice_file=${TURRET_CHOICE_FILE:-/run/turret/network-choice}
+no_wifi_ms=${TURRET_NO_WIFI_MS:-45000}
+idle_ms=${TURRET_IDLE_MS:-600000}
+retry_ms=${TURRET_RETRY_MS:-45000}
+settle_ms=${TURRET_SETTLE_MS:-60000}
+poll_ms=${TURRET_POLL_MS:-5000}
+
+log() { echo "$*"; }
+
+# Uptime, not the clock: the Pi has no battery clock, so its time jumps when it
+# first reaches a time server. Sets `now` in ms.
+read_now() {
+    local up
+    read -r up _ < /proc/uptime
+    now=$(( 10#${up/./} * 10 ))
+}
+
+pause() { sleep "$(( poll_ms / 1000 )).$(printf %03d $(( poll_ms % 1000 )))"; }
+
+# wifi / hotspot / connecting / down / off (radio off, unmanaged, NM not running)
+link_state() {
+    local out key value state=0 connection=""
+    out=$(timeout 10 nmcli -t -f GENERAL.STATE,GENERAL.CONNECTION \
+          device show "$wifi_if" 2>/dev/null) || { echo off; return; }
+    while IFS=: read -r key value; do
+        case $key in
+            GENERAL.STATE) state=${value%% *} ;;
+            GENERAL.CONNECTION) connection=$value ;;
+        esac
+    done <<< "$out"
+    if (( state == 100 )); then
+        if [[ $connection == "$hotspot" ]]; then echo hotspot; else echo wifi; fi
+    elif (( state >= 40 && state < 100 )); then echo connecting
+    elif (( state >= 30 )); then echo down
+    else echo off
+    fi
+}
+
+choice() {
+    local c=auto
+    [[ -r $choice_file ]] && read -r c < "$choice_file"
+    echo "$c"
+}
+
+in_use() {
+    # If this can't be told, assume somebody is there rather than cut them off.
+    local stations
+    stations=$(iw dev "$wifi_if" station dump 2>/dev/null) || return 0
+    [[ $stations == *Station* ]]
+}
+
+hotspot_up() {
+    log "starting the hotspot: $1"
+    timeout 60 nmcli -w 30 connection up id "$hotspot" ifname "$wifi_if" >/dev/null \
+        || log "the hotspot did not start; trying again later"
+}
+
+try_wifi() {
+    log "nobody is using the hotspot; looking for known Wi-Fi"
+    timeout 30 nmcli -w 15 connection down id "$hotspot" >/dev/null
+    local start
+    read_now; start=$now
+    while (( now - start < retry_ms )); do
+        pause
+        [[ $(choice) == hotspot ]] && break
+        if [[ $(link_state) == wifi ]]; then log "back on Wi-Fi"; return; fi
+        read_now
+    done
+    hotspot_up "no known Wi-Fi found"
+}
+
+read_now
+down_since=$now      # last moment with a link
+idle_since=$now      # last moment the hotspot had a client
+unwanted_since=$now  # last moment Wi-Fi was not contradicting a chosen hotspot
+last=""
+log "watching $wifi_if"
+
+while true; do
+    link=$(link_state)
+    read_now
+    if [[ $link != "$last" ]]; then
+        log "Wi-Fi: $link"
+        [[ $link == hotspot ]] && idle_since=$now
+        last=$link
+    fi
+    case $link in
+        wifi)
+            down_since=$now
+            # Wi-Fi was picked by other means after the hotspot was chosen:
+            # that is the newer choice. The delay leaves time for a switch.
+            if [[ $(choice) != hotspot ]]; then
+                unwanted_since=$now
+            elif (( now - unwanted_since >= settle_ms )); then
+                log "Wi-Fi is in use again; the hotspot is no longer forced"
+                echo auto > "$choice_file"
+            fi
+            pause
+            continue ;;
+        off)
+            down_since=$now ;;
+        hotspot)
+            down_since=$now
+            if [[ $(choice) == hotspot ]] || in_use; then
+                idle_since=$now
+            elif (( now - idle_since >= idle_ms )); then
+                try_wifi
+                read_now
+                idle_since=$now
+                down_since=$now
+            fi ;;
+        down|connecting)
+            waited=$(( now - down_since ))
+            # An attempt in progress gets twice the time.
+            limit=$no_wifi_ms
+            [[ $link == connecting ]] && limit=$(( 2 * no_wifi_ms ))
+            if [[ $(choice) == hotspot && $link == down ]]; then
+                hotspot_up "it was chosen by hand"
+            elif (( waited >= limit )); then
+                hotspot_up "no Wi-Fi for $(( waited / 1000 )) s"
+                read_now
+                down_since=$now
+            fi ;;
+    esac
+    unwanted_since=$now
+    pause
+done
