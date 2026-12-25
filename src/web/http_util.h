@@ -25,6 +25,8 @@ bool OriginMatches(std::string_view origin, const Authority& host);
 
 // Request target -> decoded path without the query. nullopt if malformed.
 std::optional<std::string> DecodePath(std::string_view target);
+// Value of `key` in the query as it is, not decoded; empty if there is none.
+std::string QueryValue(std::string_view target, std::string_view key);
 // Decoded path -> path relative to web.root ("/" -> index.html). nullopt for
 // anything with empty, "..", or hidden segments.
 std::optional<std::string> StaticFile(const std::string& path);

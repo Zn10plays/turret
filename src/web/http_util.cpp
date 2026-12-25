@@ -106,6 +106,18 @@ std::optional<std::string> DecodePath(std::string_view target) {
     return out;
 }
 
+std::string QueryValue(std::string_view target, std::string_view key) {
+    const size_t q = target.find('?');
+    std::string_view rest = q == std::string_view::npos ? std::string_view() : target.substr(q + 1);
+    while (!rest.empty()) {
+        const std::string_view part = rest.substr(0, rest.find('&'));
+        rest.remove_prefix(std::min(rest.size(), part.size() + 1));
+        if (part.size() > key.size() && part.substr(0, key.size()) == key && part[key.size()] == '=')
+            return std::string(part.substr(key.size() + 1));
+    }
+    return {};
+}
+
 std::optional<std::string> StaticFile(const std::string& path) {
     if (path == "/") return "index.html";
     if (path.size() < 2 || path[0] != '/') return std::nullopt;

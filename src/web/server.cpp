@@ -277,6 +277,7 @@ struct Server::Impl::HttpConn : Conn {
     std::array<char, 1024> scratch;
     std::shared_ptr<File> file;
     std::shared_ptr<Viewer> viewer;
+    std::string video_key;   // page id + camera, if the page gave an id
 };
 
 std::string Server::Impl::HttpConn::Head(int status, const std::string& type, const std::string& extra) const {
@@ -467,6 +468,19 @@ void Server::Impl::HttpConn::OnChunk(std::string chunk) {
 
 void Server::Impl::HttpConn::ServeVideo(const std::string& camera, bool once) {
     if (!impl.deps.video) return Fail(503, "video is not available");
+    // A page shows a camera once, so an older stream of it is a leftover the
+    // browser did not close. It must not use up a place.
+    const auto target = parser.get().target();
+    if (const std::string page = QueryValue({target.data(), target.size()}, "viewer"); !once && !page.empty()) {
+        const std::string key = page + "/" + camera;
+        std::shared_ptr<Conn> old;
+        for (const auto& c : impl.conns) {
+            const auto* other = dynamic_cast<const HttpConn*>(c.second.get());
+            if (other && other->address == address && other->video_key == key) old = c.second;
+        }
+        if (old) old->Kill();
+        video_key = key;
+    }
     size_t all = 0, same = 0;
     for (const auto& c : impl.conns) {
         const auto* other = dynamic_cast<const HttpConn*>(c.second.get());

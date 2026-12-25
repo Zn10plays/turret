@@ -145,13 +145,13 @@ export function setupCameras(link) {
   }
 
   // ---------------------------------------------------------------- render
-  function overlayText(c, v) {
+  function overlayText(c, v, video) {
     if (!link.live) return 'No connection';
     if (c.state === 'error') return c.error || 'Camera error';
     if (v.loaned_to) return `On loan to ${v.loaned_to}`;
     if (!v.streaming) return 'Cameras are off';
     if (c.state !== 'streaming') return 'Starting';
-    return '';
+    return video.problem;
   }
 
   function render() {
@@ -173,7 +173,7 @@ export function setupCameras(link) {
       setText(t.slim, `${capital(c.name)} camera: not connected`);
       t.video.setWanted(here && link.live && c.state === 'streaming');
       if (!here) continue;
-      const over = overlayText(c, v);
+      const over = overlayText(c, v, t.video);
       show(t.overlay, Boolean(over));
       setText(t.overlay, over);
       t.figure.classList.toggle('stale', !link.live);

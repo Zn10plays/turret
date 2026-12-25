@@ -1,6 +1,6 @@
 # Web API
 
-A query string is ignored on every GET path (the page uses it to defeat caching).
+A query string is ignored, except `viewer` on `/stream`.
 
 One port serves the page, the JSON API, video and a WebSocket. There is **no
 password**. Requests whose `Origin` header does not match the `Host` header are
@@ -14,7 +14,7 @@ turret through your browser. Requests without `Origin` (curl) are allowed.
 |---|---|
 | `GET /` and static files | the page, from `web.root` |
 | `GET /api/state` | the same object as the WebSocket `state` message |
-| `GET /stream/<left\|right>` | MJPEG (`multipart/x-mixed-replace`) |
+| `GET /stream/<left\|right>` | MJPEG (`multipart/x-mixed-replace`); with `?viewer=<id>` it replaces an older stream of that id and camera |
 | `GET /frame/<left\|right>` | newest single JPEG (503 if none within 2 s) |
 | `GET /api/snapshots` | `[{"name","bytes","unix_ms"}]`, newest first, max 200 |
 | `GET /snapshots/<name>` | one PNG |

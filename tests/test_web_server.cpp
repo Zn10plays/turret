@@ -562,6 +562,22 @@ TEST_CASE("video stream and single frames") {
     CHECK(Eventually([&] { return rig.video.viewers == 0; }));
 }
 
+TEST_CASE("a page's new stream replaces the one its browser left open") {
+    Rig rig;
+    std::vector<Raw> v;
+    const auto open = [&](const std::string& target) {
+        v.emplace_back(rig.port());
+        v.back().Send("GET " + target + " HTTP/1.1\r\nHost: pi\r\n\r\n");
+        return v.back().Recv().find("200") != std::string::npos;
+    };
+    CHECK(open("/stream/left?viewer=b"));
+    CHECK(open("/stream/right?viewer=a"));
+    for (int i = 0; i < 10; ++i) CHECK(open("/stream/left?t=1&viewer=a"));
+    CHECK(Eventually([&] { return rig.video.viewers == 3; }));  // the others are untouched
+    CHECK(open("/stream/left"));
+    CHECK_FALSE(open("/stream/left"));
+}
+
 TEST_CASE("viewers are limited and leave no trace") {
     Rig rig;
     rig.video.images = false;  // vanished viewers must be noticed without images too

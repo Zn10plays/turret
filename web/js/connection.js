@@ -4,12 +4,15 @@
 //   openSocket()           WebSocket or a look-alike
 //   postStop(signal)       POST /api/stop -> Response-like {ok}
 //   listSnapshots()        [{name, bytes, unix_ms}]
-//   createVideo(camera)    {node, close()}: a live picture element
+//   createVideo(camera, {onFrame, onEnd})  {node, close()}: a live picture element
+//                          onFrame(): one was shown; onEnd(reason): it stopped
 //   snapshotImage(name)    element showing a saved image
 //   snapshotLink(name)     <a> that downloads it
 //
 // Link events: "state" (new state or phase change), "log" (detail = entries).
 // phase: connecting (nothing received yet) / live / lost.
+
+import { openMjpeg } from './mjpeg.js';
 
 const STALE_MS = 1000;       // state comes every 100 ms; older than this is not live
 const DEAD_MS = 4000;        // give up on a silent socket and open a new one
@@ -159,15 +162,7 @@ export const realBackend = {
     if (!r.ok) throw new Error(`server answered ${r.status}`);
     return r.json();
   },
-  createVideo(camera) {
-    const node = document.createElement('img');
-    node.alt = `Live view, ${camera} camera`;
-    node.draggable = false;
-    // Firefox shows its last cached picture again for a repeated URL instead of
-    // reconnecting, so every opening gets its own query (the server ignores it).
-    node.src = `/stream/${encodeURIComponent(camera)}?t=${Date.now()}`;
-    return { node, close() { node.removeAttribute('src'); node.src = ''; node.remove(); } };
-  },
+  createVideo: openMjpeg,
   snapshotImage(name) {
     const node = document.createElement('img');
     node.alt = name;

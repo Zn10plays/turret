@@ -134,13 +134,13 @@ export class DemoBackend {
     return { ok: true };
   }
   async listSnapshots() { return this.snapshots.map((s) => ({ ...s })); }
-  createVideo(name) {
+  createVideo(name, { onFrame }) {
     const node = document.createElement('canvas');
     node.setAttribute('role', 'img');
     node.setAttribute('aria-label', `Simulated view, ${name} camera`);
     const cam = this.cameras.find((c) => c.name === name);
-    const draw = () => { if (cam.present && this.streaming && this.online) this.#paint(node, cam); };
-    draw();
+    const draw = () => { if (cam.present && this.streaming && this.online) { this.#paint(node, cam); onFrame(); } };
+    setTimeout(draw);
     const timer = setInterval(draw, 100);
     return { node, close() { clearInterval(timer); node.remove(); } };
   }
