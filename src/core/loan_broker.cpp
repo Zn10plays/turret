@@ -309,6 +309,11 @@ struct LoanBroker::Impl {
         std::error_code ec;
         const auto parent = std::filesystem::path(path).parent_path();
         if (!parent.empty()) std::filesystem::create_directories(parent, ec);
+        if (ec) {
+            *error = "can't create the folder " + parent.string() + ": " + ec.message() +
+                     (::geteuid() != 0 ? " (the real hardware needs root: use sudo)" : "");
+            return false;
+        }
 
         // The kernel drops this lock however the process ends, so unlike the
         // socket file it can't go stale.

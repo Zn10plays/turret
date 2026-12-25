@@ -51,6 +51,12 @@ Simulated motors and cameras on port 8081, no root, no hardware touched:
 build/apps/turretd --config config/dev.yaml
 ```
 
+With the real hardware and no service installed or running (root, because the
+pi3hat driver needs it):
+```
+sudo build/apps/turretd --config config/turret.yaml
+```
+
 With the real hardware, borrow it from the running service:
 ```
 turretctl borrow cameras -- build/apps/camera_probe
