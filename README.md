@@ -9,10 +9,10 @@ Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 *The page in demo mode, locked on to a target.*
 
 > [!NOTE]
-> **Being built right now** (December 2026). The new page is in, but these parts
-> behind it are not yet: **aiming with the mouse** or by touch (use WASD or the arrow
-> keys until then), firing, tracking and calibration. To see them
-> all working on simulated data, open the page with `?demo=armed` or `?demo=track`.
+> **Being built right now** (December 2026): tracking and calibration. Aiming with the
+> mouse and firing are in, but were only tested in simulation so far. Before the first
+> real use, do the [first power-up checks](docs/hardware.md#first-power-up). To see
+> tracking on simulated data, open the page with `?demo=track`.
 
 | | |
 |---|---|

@@ -103,8 +103,12 @@ never moves the other axis.
 The mouse moves an **aim point**, and the turret follows it. One pixel on the screen moves
 it by the angle that this pixel covers in the picture, so the crosshair stays under the
 hand. The aim point can run ahead of the turret by `aim_max_lead_rev` at most, so the
-turret stops soon after the mouse does. Speed cap, limits and trips are the same as for
-the sticks.
+turret stops soon after the mouse does. It moves at up to `max_speed`, and the aim point
+stops at the soft limit, about 0.49 rev. The other limits and trips are the same as for the
+sticks.
+
+The tracker does the same with a target that moves. Near the end of travel the turret
+lags behind it on purpose, so that it can still stop in time if the commands end.
 
 ## Control modes
 

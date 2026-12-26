@@ -281,6 +281,53 @@ def motion():
     return f"furthest position {peak:.3f} rev"
 
 
+def fire():
+    """Aiming with the mouse, and the trigger."""
+    t = Turret(0, extra="\ntrigger: {driver: sim}\n")
+    w = Ws(t.port)
+    duty = lambda s: s["motion"]["trigger"]["duty"]
+    def press(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            w.send(type="trigger", value=1)
+            time.sleep(0.05)
+    w.until("motors", lambda s: s["motion"]["state"] == "safe" and s["motion"]["trigger"]["available"])
+    assert w.ask(type="acquire")["ok"]
+    press(0.4)
+    assert duty(w.state) == 0, "fired while safe"
+    for _ in range(8):                           # arm with the trigger held down
+        w.send(type="trigger", value=1)
+        w.send(type="arm")
+        time.sleep(0.05)
+    w.until("armed", lambda s: s["motion"]["state"] == "armed")
+    press(0.4)
+    assert duty(w.state) == 0, "fired without the trigger being let go after arming"
+    w.send(type="trigger", value=0)
+    time.sleep(0.1)
+
+    for _ in range(50):                          # the mouse: 0.1 rev right, 0.05 up
+        w.send(type="aim", yaw=0.002, pitch=0.001)
+        time.sleep(0.02)
+    w.until("follows the mouse", lambda s: abs(s["motion"]["yaw"]["position"] - 0.1) < 0.004
+            and abs(s["motion"]["pitch"]["position"] - 0.05) < 0.004)
+    press(0.4)
+    assert abs(duty(w.state) - 0.55) < 1e-6 and w.state["motion"]["trigger"]["source"] == "web", w.state["motion"]
+    w.until("off when the messages stop", lambda s: duty(s) == 0, 0.6)
+    press(0.3)
+    assert w.ask(type="disarm")["ok"]
+    w.until("off when disarmed", lambda s: s["motion"]["state"] == "safe" and duty(s) == 0, 0.5)
+
+    arm(w)
+    press(0.3)
+    assert duty(w.state) > 0
+    watcher = Ws(t.port)
+    watcher.until("firing", lambda s: True)
+    w.close()                                    # the page vanishes while firing
+    watcher.until("off when the page is gone", lambda s: duty(s) == 0, 0.6)
+    t.stop()
+    return "aims, fires only when armed and pressed"
+
+
 def loans():
     """turretctl borrow against the running service."""
     t = Turret(1)
@@ -311,7 +358,7 @@ def loans():
 
 
 SCENARIOS = {"no_camera": lambda: cameras(0), "one_camera": lambda: cameras(1), "two_cameras": lambda: cameras(2),
-             "stop": stop_under_load, "motion": motion, "loans": loans, "position": position}
+             "stop": stop_under_load, "motion": motion, "fire": fire, "loans": loans, "position": position}
 
 if __name__ == "__main__":
     wanted = sys.argv[3:] or list(SCENARIOS)

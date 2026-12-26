@@ -52,9 +52,11 @@ turret refuses to arm until someone looks at it and confirms the position on the
 - the first time, or when the last position isn't known because the program ended
   without stopping properly or an axis was moving;
 - when the motors come back more than 0.02 turn from the last reading;
-- after a motor controller restarted by itself, for either axis.
+- after a motor controller restarted by itself, for either axis;
+- when pitch reads differently after its power was off while the program kept running.
 
-A normal restart of the service needs nothing.
+A normal restart of the service needs nothing. A doubt stays until someone confirms, also
+across restarts.
 
 **If the reading is wrong, don't confirm.** Turn the axis to its centre by hand, switch
 motor power off and on, check that it reads about 0, then confirm. This works if the
