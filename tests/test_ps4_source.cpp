@@ -35,11 +35,11 @@ bool Eventually(const std::function<bool()>& ok) {
 struct Rig {
     MotionCommandQueue queue;
     StateStore state;
-    std::atomic<int> next_fd{-1}, toggles{0}, snapshots{0}, dx{0}, dy{0};
+    std::atomic<int> next_fd{-1}, toggles{0}, snapshots{0}, tracks{0}, dx{0}, dy{0};
     int write_fd = -1;
     Ps4Source source{TeleopConfig{}, queue, state,
                      {[this] { ++toggles; }, [this](int x, int y) { dx += x; dy += y; },
-                      [this] { ++snapshots; }}};
+                      [this] { ++snapshots; }, [this] { ++tracks; }}};
 
     Rig() {
         source.SetFinder([this](std::string* name) { *name = "fake"; return next_fd.exchange(-1); }, 20ms);
@@ -88,7 +88,7 @@ TEST_CASE("pad: sticks, signs and calibration") {
     p.HandleEvent(Ev(EV_ABS, ABS_RY, 0));
     CHECK(p.yaw() == 1.0);
     CHECK(p.pitch() == 1.0);
-    p.SetCalibration({-100, 100}, {0, 0});
+    p.SetCalibration({-100, 100}, {0, 0}, {}, {});
     p.HandleEvent(Ev(EV_ABS, ABS_Y, 50));
     p.HandleEvent(Ev(EV_ABS, ABS_RX, 7));  // nonsense range
     CHECK(p.pitch() == Approx(-0.5));
@@ -124,6 +124,71 @@ TEST_CASE("pad: dropped events are resolved by re-reading the state") {
     CHECK(p.yaw() == -1.0);
 }
 
+TEST_CASE("pad: L2 is the trigger") {
+    Ps4Pad p;
+    const auto l2 = [&](int raw) { p.HandleEvent(Ev(EV_ABS, ABS_Z, raw)); return p.trigger(); };
+    CHECK(l2(255) == 0);  // held from the start: not a press
+    CHECK(l2(8) == 0);    // does not quite return to its end
+    CHECK(l2(20) > 0);
+    CHECK(l2(20) < 0.05);
+    CHECK(l2(127) == Approx(0.5).margin(0.01));
+    CHECK(l2(245) == 1);
+    CHECK(l2(255) == 1);
+    CHECK(p.yaw() == 0);
+
+    // After dropped events the device's own state counts, with its own range.
+    Ps4Pad::Snapshot s;
+    p.HandleEvent(Ev(EV_SYN, SYN_DROPPED, 0));
+    p.SetCalibration({}, {}, {0, 1023}, {});
+    p.Sync(s);
+    CHECK(p.trigger() == 0);
+    CHECK(l2(255) == Approx(0.22).margin(0.01));
+    s.l2 = 1023;
+    p.Sync(s);
+    CHECK(p.trigger() == 1);
+    p.SetCalibration({}, {}, {0, 0}, {});
+    CHECK(l2(255) == 0);  // nonsense range
+
+    p.SetCalibration({}, {}, {}, {});
+    CHECK(l2(255) == 1);
+    p.Reset();
+    CHECK(p.trigger() == 0);
+    p.Sync(s);  // plugged in again, still held
+    CHECK(p.trigger() == 0);
+}
+
+TEST_CASE("pad: R2 counts once per press, past half") {
+    Ps4Pad p;
+    int presses = 0;
+    p.OnPress([&](Button b) { CHECK(b == Button::R2); ++presses; });
+    for (int raw : {60, 120, 140, 125, 135, 120, 255, 130}) p.HandleEvent(Ev(EV_ABS, ABS_RZ, raw));
+    CHECK(presses == 1);  // trembling around the middle
+    p.HandleEvent(Ev(EV_KEY, BTN_TR2, 1));
+    CHECK(presses == 1);
+    p.HandleEvent(Ev(EV_ABS, ABS_RZ, 60));
+    p.HandleEvent(Ev(EV_ABS, ABS_RZ, 200));
+    CHECK(presses == 2);
+    Ps4Pad::Snapshot s;
+    p.Sync(s);
+    s.r2 = 255;
+    p.Sync(s);  // found pressed: not a new press
+    CHECK(presses == 2);
+}
+
+TEST_CASE("source: L2 goes to 0 when stale or unplugged") {
+    Rig r;
+    r.Plug();
+    r.Send(EV_ABS, ABS_Z, 255);
+    REQUIRE(Eventually([&] { return r.Read().trigger == 1; }));
+    CHECK_FALSE(r.Read().moving());
+    std::this_thread::sleep_for(400ms);  // no events, yet still held
+    CHECK(r.Read().trigger == 1);
+    CHECK(r.source.Read(Ps4Source::Clock::now() + 1s).trigger == 0);  // reader stuck
+    r.Unplug();
+    CHECK(Eventually([&] { return !r.Read().connected; }));
+    CHECK(r.Read().trigger == 0);
+}
+
 TEST_CASE("source: buttons and callbacks") {
     Rig r;
     CHECK(r.state.Get().ps4.enabled);
@@ -138,8 +203,17 @@ TEST_CASE("source: buttons and callbacks") {
     CHECK(r.dx == 32);
     CHECK(r.toggles == 1);
     CHECK(r.snapshots == 1);
-    r.Send(EV_ABS, ABS_Z, 255);  // L2 does nothing
+    r.Send(EV_KEY, BTN_TR2, 1);  // a light touch
+    r.Send(EV_KEY, BTN_TL2, 1);
     std::this_thread::sleep_for(30ms);
+    CHECK(r.tracks == 0);
+    CHECK(r.Read().trigger == 0);
+    r.Send(EV_ABS, ABS_RZ, 200);
+    CHECK(Eventually([&] { return r.tracks == 1; }));
+    r.Send(EV_ABS, ABS_RZ, 255);
+    r.Send(EV_ABS, ABS_RZ, 0);
+    r.Send(EV_ABS, ABS_RZ, 255);
+    CHECK(Eventually([&] { return r.tracks == 2; }));
     CHECK(r.queue.Drain().empty());
     CHECK_FALSE(r.Read().moving());
 }

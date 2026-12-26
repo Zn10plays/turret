@@ -53,6 +53,23 @@ int Usage(int code) {
     return code;
 }
 
+// R2: drop the target, or lock on to what is under the crosshair.
+void ToggleTrack(const StateStore& state, TrackerControl& tracker) {
+    const SystemState s = state.Get();
+    if (s.track.state != TrackState::Off) return tracker.Drop();
+    for (const CameraStatus& camera : s.vision.cameras) {
+        if (camera.state != CameraState::Streaming) continue;
+        for (const CameraGeometry& g : s.calibration.cameras) {
+            if (g.camera != camera.name) continue;
+            std::string error;
+            if (!tracker.Lock(g.camera, g.crosshair_x, g.crosshair_y, true, &error))
+                LOG_WARN("ps4") << "can't lock on: " << error;
+            return;
+        }
+    }
+    LOG_WARN("ps4") << "can't lock on: no camera is streaming";
+}
+
 int Run(const Config& cfg) {
     // Block the stop signals before any thread exists, so only the main
     // thread's sigtimedwait() below ever sees them.
@@ -75,6 +92,11 @@ int Run(const Config& cfg) {
     WebSource web_source(cfg.motion.teleop, std::chrono::milliseconds(cfg.input.web_jog_timeout_ms));
     camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state);
 
+    CalibrationService calibration(cfg.cameras, state);
+    Tracker tracker(cfg.track, {&cameras, &poses,
+                                [&](const std::string& camera) { return calibration.ModelFor(camera); },
+                                [&](const Observation& o) { calibration.Observe(o); }, &state});
+
     std::unique_ptr<Ps4Source> ps4;
     if (cfg.input.ps4_enabled) {
         Ps4Callbacks cb{
@@ -83,14 +105,10 @@ int Run(const Config& cfg) {
             [&] {
                 std::string msg;
                 if (!cameras.RequestSnapshot(&msg)) LOG_WARN("ps4") << "snapshot: " << msg;
-            }};
+            },
+            [&] { ToggleTrack(state, tracker); }};
         ps4 = std::make_unique<Ps4Source>(cfg.motion.teleop, commands, state, cb);
     }
-
-    CalibrationService calibration(cfg.cameras, state);
-    Tracker tracker(cfg.track, {&cameras, &poses,
-                                [&](const std::string& camera) { return calibration.ModelFor(camera); },
-                                [&](const Observation& o) { calibration.Observe(o); }, &state});
 
     // Who may move the gimbal, highest priority first.
     std::vector<ControlSource*> sources;
