@@ -51,6 +51,12 @@ void SimWorld::SetRateCap(double hz) {
     rate_cap_ = hz;
 }
 
+void SimWorld::SetScene(std::shared_ptr<const SimScene> scene, std::function<std::optional<Pose>()> pose) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    scene_ = std::move(scene);
+    pose_ = std::move(pose);
+}
+
 std::vector<CameraInfo> SimWorld::List() const {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<CameraInfo> out;
@@ -365,8 +371,13 @@ void SimCamera::Loop() {
     auto pool = std::make_shared<Pool>(start.buffer_count);
     Painter painter;
     uint64_t number = 0, pulse = 0;
+    std::shared_ptr<const SimScene> scene;
+    std::function<std::optional<Pose>()> gimbal;
+    Pose pose;
     {
         std::lock_guard<std::mutex> lock(world_->mutex_);
+        scene = world_->scene_;
+        gimbal = world_->pose_;
         pulse = world_->pulses_;
     }
     {
@@ -386,6 +397,7 @@ void SimCamera::Loop() {
             }
         }
         const auto taken = Clock::now();
+        if (gimbal) pose = gimbal().value_or(pose);
         const CameraConfig c = config();
         const Roi roi = c.roi;
         ++number;
@@ -393,8 +405,13 @@ void SimCamera::Loop() {
         if (!buffer) continue;  // all held by users: a lost frame
 
         const double light = c.auto_exposure ? 1.0 : c.exposure_us / 2000.0 * std::pow(10.0, std::max(c.gain_db, 0.0) / 20.0);
-        painter.SetBrightness(light);
-        painter.Paint(buffer->bytes.data(), roi, std::chrono::duration<double>(taken.time_since_epoch()).count());
+        const double seconds = std::chrono::duration<double>(taken.time_since_epoch()).count();
+        if (scene) {
+            scene->Paint(buffer->bytes.data(), roi, {pose.yaw, pose.pitch}, seconds, light);
+        } else {
+            painter.SetBrightness(light);
+            painter.Paint(buffer->bytes.data(), roi, seconds);
+        }
 
         Frame f;
         f.data = buffer->bytes.data();
@@ -408,6 +425,7 @@ void SimCamera::Loop() {
         f.device_timestamp = static_cast<uint64_t>(taken.time_since_epoch().count());
         f.frame_number = number;
         f.host_time = Clock::now();
+        f.exposure_time = taken;
         f.camera_name = start.name;
         f.owner = ledger_.Track(std::move(buffer));
         if (callback_) callback_(f);

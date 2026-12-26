@@ -1,7 +1,9 @@
 #include "turret/camera/basler_camera.h"
 
+#include <atomic>
 #include <chrono>
 
+#include "turret/camera/device_clock.h"
 #include "turret/core/log.h"
 
 #ifdef TURRET_HAVE_PYLON
@@ -121,6 +123,14 @@ struct BaslerCamera::Impl {
     // Must be constructed before / destroyed after camera.
     std::shared_ptr<PylonSession> session = std::make_shared<PylonSession>();
     Pylon::CBaslerUniversalInstantCamera camera;
+    // For the time stamps. Read here now and then, because the grab loop must
+    // not wait for the camera.
+    std::atomic<double> exposure_us{0}, readout_us{0};
+    void NoteTiming() {
+        auto& nm = camera.GetNodeMap();
+        exposure_us = GetFloat(nm, {"ExposureTime", "ExposureTimeAbs"});
+        readout_us = GetFloat(nm, {"SensorReadoutTime", "ReadoutTimeAbs"});
+    }
 };
 
 bool BaslerCamera::Available() { return true; }
@@ -352,6 +362,7 @@ bool BaslerCamera::Configure(const CameraConfig& cfg) {
         }
 
         impl_->camera.MaxNumBuffer.SetValue(cfg.buffer_count);
+        impl_->NoteTiming();
 
         LOG_INFO("camera") << tag << ": " << GetInt(nm, "Width") << "x"
                   << GetInt(nm, "Height") << " @ (" << GetInt(nm, "OffsetX") << ","
@@ -405,6 +416,7 @@ void BaslerCamera::GrabLoop(std::string name, std::string pixel_format) {
     using clock = std::chrono::steady_clock;
     grab_thread_id_ = std::this_thread::get_id();
     Pylon::CGrabResultPtr result;
+    DeviceClock device_clock;
     // Errors can come at frame rate; log at most one a second.
     uint64_t errors = 0;
     clock::time_point last_error_log{};
@@ -443,6 +455,14 @@ void BaslerCamera::GrabLoop(std::string name, std::string pixel_format) {
             const uint64_t block = result->GetBlockID();
             f.frame_number = block != UINT64_MAX ? block : static_cast<uint64_t>(result->GetImageNumber());
             f.host_time = std::chrono::steady_clock::now();
+            // 1 tick = 1 ns on USB cameras; taken when the exposure starts. The
+            // image arrives after exposure and read-out at the earliest.
+            const auto us = [](double v) {
+                return std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::micro>(v));
+            };
+            const double exposure = impl_->exposure_us;
+            f.exposure_time = device_clock.ToHost(std::chrono::nanoseconds(f.device_timestamp), f.host_time,
+                                                  us(exposure + impl_->readout_us)) + us(exposure / 2);
             f.camera_name = name;
             // Zero-copy: the pylon buffer goes back to the pool when the
             // last copy of this Frame is dropped.
@@ -484,6 +504,7 @@ bool BaslerCamera::SetExposure(double exposure_us) {
         auto& nm = impl_->camera.GetNodeMap();
         if (!SetFloat(nm, {"ExposureTime", "ExposureTimeAbs"}, exposure_us)) return false;
         config_.exposure_us = exposure_us;
+        impl_->NoteTiming();
         return true;
     } catch (const Pylon::GenericException& e) {
         return Fail(std::string("exposure: ") + e.GetDescription());
@@ -510,7 +531,8 @@ CameraReadings BaslerCamera::Readings() const {
     if (!open_) return r;
     try {
         auto& nm = impl_->camera.GetNodeMap();
-        r.exposure_us = GetFloat(nm, {"ExposureTime", "ExposureTimeAbs"});
+        impl_->NoteTiming();   // auto exposure
+        r.exposure_us = impl_->exposure_us;
         r.gain_db = GetFloat(nm, {"Gain"});
         r.max_fps = GetFloat(nm, {"ResultingFrameRate", "ResultingFrameRateAbs"});
     } catch (const Pylon::GenericException&) {  // e.g. just unplugged

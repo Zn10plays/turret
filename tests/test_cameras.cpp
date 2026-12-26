@@ -96,6 +96,54 @@ TEST_CASE("ROI fitting") {
     CHECK((r.width == 16 && r.height == 1088 && r.offset_x == 16));
 }
 
+TEST_CASE("the simulated scene stays where it is when the gimbal turns") {
+    const CameraModel lens = SimScene::DefaultLens();
+    SimScene scene(lens);
+    scene.sky = scene.ground = 150;
+    scene.balloons = {{{0.02, 0.01}, 0.003, 20}};
+    auto world = std::make_shared<SimWorld>(1);
+    std::mutex m;
+    Pose gimbal;
+    Frame last;
+    std::vector<uint8_t> pixels;
+    world->SetScene(std::make_shared<SimScene>(scene), [&]() -> std::optional<Pose> {
+        std::lock_guard<std::mutex> l(m);
+        return gimbal;
+    });
+    CameraConfig c;
+    c.serial = "SIM-1";
+    c.roi = {640, 480, -1, -1};
+    SimCamera cam(world, c);
+    REQUIRE(cam.Open());
+    REQUIRE(cam.Configure(c));
+    REQUIRE(cam.Start([&](const Frame& f) {
+        std::lock_guard<std::mutex> l(m);
+        last = f;
+        last.owner.reset();
+        pixels.assign(f.data, f.data + f.size);
+    }));
+    for (const Angles at : {Angles{0, 0}, Angles{0.03, 0.005}, Angles{0.01, 0.03}}) {
+        {
+            std::lock_guard<std::mutex> l(m);
+            gimbal = {at.yaw, at.pitch, 0, 0};
+        }
+        const auto since = std::chrono::steady_clock::now();
+        REQUIRE(Eventually([&] { std::lock_guard<std::mutex> l(m); return last.exposure_time > since; }));
+        std::lock_guard<std::mutex> l(m);
+        CHECK(last.exposure_time <= last.host_time);
+        double x = 0, y = 0, n = 0;
+        for (int i = 0; i < 640 * 480; ++i) {
+            if (pixels[i] > 85) continue;
+            x += i % 640; y += i / 640; ++n;
+        }
+        REQUIRE(n > 500);
+        const auto want = lens.Project({0.02, 0.01}, at);
+        REQUIRE(want);
+        CHECK(std::hypot(x / n + last.offset_x - want->x, y / n + last.offset_y - want->y) < 1);
+    }
+    cam.Close();
+}
+
 TEST_CASE("no camera, then one, then two, then one, then none") {
     Rigged t(0);
     CHECK(t.v().enabled);

@@ -22,6 +22,7 @@
 
 #include "turret/calib/calibration_service.h"
 #include "turret/camera/camera_manager.h"
+#include "turret/camera/sim_camera.h"
 #include "turret/core/commands.h"
 #include "turret/core/config.h"
 #include "turret/core/loan_broker.h"
@@ -53,6 +54,15 @@ int Usage(int code) {
     return code;
 }
 
+// Simulated cameras look at a scene that stays put while the gimbal turns.
+std::unique_ptr<camera::CameraDriver> MakeCameras(const CamerasConfig& cfg, const PoseHistory& poses) {
+    if (cfg.driver != "sim") return camera::MakeCameraDriver(cfg);
+    auto world = std::make_shared<camera::SimWorld>(cfg.sim_count);
+    world->SetScene(std::make_shared<camera::SimScene>(camera::SimScene::Default(camera::SimScene::DefaultLens())),
+                    [&poses] { return poses.Get(PoseHistory::Clock::now()); });
+    return std::make_unique<camera::SimDriver>(world);
+}
+
 int Run(const Config& cfg) {
     // Block the stop signals before any thread exists, so only the main
     // thread's sigtimedwait() below ever sees them.
@@ -73,7 +83,7 @@ int Run(const Config& cfg) {
     MotionCommandQueue commands;
     PoseHistory poses;
     WebSource web_source(cfg.motion.teleop, std::chrono::milliseconds(cfg.input.web_jog_timeout_ms));
-    camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state);
+    camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state, MakeCameras(cfg.cameras, poses));
 
     std::unique_ptr<Ps4Source> ps4;
     if (cfg.input.ps4_enabled) {

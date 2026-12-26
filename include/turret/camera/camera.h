@@ -97,7 +97,8 @@ struct Frame {
     std::string pixel_format;
     uint64_t device_timestamp = 0;  // camera clock ticks
     uint64_t frame_number = 0;
-    std::chrono::steady_clock::time_point host_time;
+    std::chrono::steady_clock::time_point host_time;      // arrival
+    std::chrono::steady_clock::time_point exposure_time;  // middle of the exposure, as well as known
     std::string camera_name;
     std::shared_ptr<const void> owner;
 
