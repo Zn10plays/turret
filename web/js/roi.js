@@ -34,7 +34,7 @@ export class RoiEditor {
       this.inputs[key] = i;
       return el('label', {}, label, i);
     };
-    this.apply = el('button', { type: 'button', text: 'Apply numbers', onclick: () => this.#applyInputs() });
+    this.apply = el('button', { type: 'button', text: 'Apply', onclick: () => this.#applyInputs() });
     this.centre = el('button', { type: 'button', text: 'Centre', onclick: () => {
       const { w, h } = this.roi;
       this.#show({ w, h, x: snap((this.sensor.w - w) / 2, 2), y: snap((this.sensor.h - h) / 2, 2) });
@@ -44,11 +44,11 @@ export class RoiEditor {
       this.#show({ w: this.sensor.w, h: this.sensor.h, x: 0, y: 0 });
       this.#commit({ width: 0, height: 0, offset_x: 0, offset_y: 0 }, 4000);
     } });
-    this.caption = el('span', { class: 'hint' });
+    this.caption = el('span', { class: 'dim' });
     this.node = el('div', { class: 'roi' },
-      el('div', { class: 'roi-head' }, el('span', { text: 'Region of interest' }), this.caption), this.area,
+      this.area,
       el('div', { class: 'roi-nums' }, box('w', 'Width'), box('h', 'Height'), box('x', 'Left'), box('y', 'Top')),
-      el('div', { class: 'row' }, this.apply, this.centre, this.full));
+      el('div', { class: 'row' }, this.apply, this.centre, this.full, this.caption));
 
     this.area.addEventListener('pointerdown', (e) => this.#down(e));
     this.area.addEventListener('pointermove', (e) => this.#move(e));
@@ -65,7 +65,7 @@ export class RoiEditor {
     if (sensorW !== this.sensor.w || sensorH !== this.sensor.h) {
       this.sensor = { w: sensorW, h: sensorH };
       this.area.style.aspectRatio = `${sensorW} / ${sensorH}`;
-      setText(this.caption, `Sensor ${sensorW} × ${sensorH}`);
+      setText(this.caption, `of ${sensorW} × ${sensorH}`);
     }
     this.server = { w: roi.width, h: roi.height, x: roi.x, y: roi.y };
     if (this.drag) return;

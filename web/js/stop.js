@@ -8,10 +8,12 @@ const RETRY_MS = 500;
 const GIVE_UP_MS = 30000;
 
 export class Stop {
-  constructor(link, button, note) {
+  // captured(): the browser has the mouse, so Escape only gives it back.
+  constructor(link, button, note, captured) {
     this.link = link;
     this.button = button;
     this.note = note;
+    this.captured = captured;
     this.idleNote = note.textContent;
     this.pressedAt = 0;
     this.timer = 0;
@@ -29,7 +31,7 @@ export class Stop {
       if (!this.#isStopKey(e)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (!e.repeat) this.press();
+      if (!e.repeat) this.press(e.key);
     }, true);
     window.addEventListener('keyup', (e) => {
       // A button would otherwise be "clicked" when Space is let go.
@@ -38,15 +40,15 @@ export class Stop {
   }
 
   #isStopKey(e) {
-    if (e.key === 'Escape') return true;
+    if (e.key === 'Escape') return !this.captured();
     if (e.code !== 'Space' && e.key !== ' ') return false;
     const t = e.target;
     const typing = t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && t.type === 'text');
     return !typing;
   }
 
-  press() {
-    window.dispatchEvent(new Event('turret-stop'));  // sticks to zero, holds cancelled
+  press(key = '') {
+    window.dispatchEvent(new CustomEvent('turret-stop', { detail: key }));  // keys, trigger and holds let go
     this.pressedAt = performance.now();
     this.accepted = false;
     this.warned = false;

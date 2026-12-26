@@ -21,17 +21,19 @@ export class Hold {
 
 // Number box with a slider. `scale` maps value <-> slider position 0..1000.
 export class NumberField {
-  constructor({ label, unit, min, max, step, log = false, digits = 1, send, extra = null }) {
-    Object.assign(this, { min, max, log, digits, sendValue: send });
+  constructor({ label, unit, min, max, step, log = false, digits = 1, send, zero = '' }) {
+    Object.assign(this, { min, max, log, digits, zero, sendValue: send });
     this.hold = new Hold();
     this.dirty = false;
     this.sliding = false;
     this.lastSent = 0;
     this.box = el('input', { type: 'number', min, step, inputmode: 'decimal' });
     this.slider = el('input', { type: 'range', min: 0, max: 1000, step: 1, 'aria-label': `${label} slider` });
+    this.unitText = unit;
+    this.unit = el('span', { class: 'unit', text: unit });
     this.node = el('div', { class: 'field' },
-      el('label', {}, el('span', { text: label }), el('span', { class: 'boxed' }, this.box, el('span', { class: 'unit', text: unit }))),
-      this.slider, extra);
+      el('label', {}, el('span', { text: label }), el('span', { class: 'boxed' }, this.box, this.unit)),
+      this.slider);
     this.box.addEventListener('input', () => { this.dirty = true; });
     this.box.addEventListener('change', () => {
       this.dirty = false;
@@ -70,9 +72,10 @@ export class NumberField {
   #draw(v) {
     const text = this.#format(v);
     if (this.box.value !== text) this.box.value = text;
+    if (this.zero) setText(this.unit, v === 0 ? this.zero : this.unitText);
     const pos = String(this.#toSlider(v));
     if (this.slider.value !== pos) this.slider.value = pos;
-    const spoken = `${text} ${this.node.querySelector('.unit').textContent}`;
+    const spoken = `${text} ${this.unit.textContent}`;
     if (this.slider.getAttribute('aria-valuetext') !== spoken) this.slider.setAttribute('aria-valuetext', spoken);
   }
   // Server value.
