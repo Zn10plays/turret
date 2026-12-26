@@ -53,6 +53,8 @@ run rm -rf "$root/opt/turret" "$root/run/turret"
 [[ -L $root/usr/local/bin/turretctl ]] && run rm -f "$root/usr/local/bin/turretctl"
 echo "Wi-Fi networks listed in /etc/turret/blocked-wifi are still not joined by"
 echo "themselves. To undo: nmcli connection modify <name> connection.autoconnect yes"
+echo "What setup-pi.sh changed stays: the PWM lines in /boot/firmware/config.txt,"
+echo "/etc/udev/rules.d/70-turret-usb.rules and /etc/tmpfiles.d/turret.conf"
 if (( purge )); then
     run rm -rf "$root/etc/turret" "$root/var/lib/turret"
 else

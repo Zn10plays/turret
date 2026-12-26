@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "turret/trigger/pwm_output.h"
+
 namespace turret {
 namespace {
 
@@ -12,7 +14,6 @@ public:
         status_.driver = c.driver;
         status_.available = c.driver == "sim";
         if (c.driver == "none") status_.error = "switched off in the config";
-        if (c.driver == "sysfs") status_.error = "not implemented yet";
     }
     void Set(double value) override {
         if (!status_.available) return;
@@ -34,6 +35,7 @@ double TriggerDuty(const TriggerConfig& c, double value) {
 }
 
 std::unique_ptr<TriggerOutput> OpenTriggerOutput(const TriggerConfig& config) {
+    if (config.driver == "sysfs") return OpenPwmOutput(config);
     return std::make_unique<PretendOutput>(config);
 }
 

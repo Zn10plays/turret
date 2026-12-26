@@ -11,7 +11,7 @@ Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 > [!NOTE]
 > **Being built right now** (December 2026). The new page is in, but these parts
 > behind it are not yet: **aiming with the mouse** or by touch (use WASD or the arrow
-> keys until then), tracking, calibration, the trigger, and `setup_pi.sh`. To see them
+> keys until then), firing, tracking and calibration. To see them
 > all working on simulated data, open the page with `?demo=armed` or `?demo=track`.
 
 | | |
@@ -94,12 +94,12 @@ browser (it asks you to accept a licence), then:
 sudo scripts/install_pylon.sh ~/Downloads/<downloaded file>
 ```
 
-**3. Prepare the Pi** for the trigger output and the camera, then reboot:
+**3. Prepare the Pi.** This switches on the PWM output for the trigger, keeps the
+camera awake and the processor at full speed. It backs up every file it changes.
 
-<!-- MERGE: script name -->
 ```bash
-sudo scripts/setup_pi.sh
-sudo reboot
+deploy/setup-pi.sh --check       # what is missing? changes nothing
+sudo deploy/setup-pi.sh          # says at the end whether to reboot
 ```
 
 **4. Build and test**
@@ -354,7 +354,7 @@ Start with `turretctl status` and `turretctl logs`.
 | A motor doesn't answer | the page names its ID and bus. Check its power and that yaw is on JC1 and pitch on JC3 |
 | It asks to confirm the position | look at the turret: confirm only if the readings are right ([why](docs/hardware.md#is-the-position-right)) |
 | "is not following" | something blocks the axis, or it is too weak for `accel_limit` |
-| The trigger does nothing | it must be armed. The page says if the output isn't ready; then run the setup script and reboot |
+| The trigger does nothing | it must be armed. The page says if the output isn't ready; then `deploy/setup-pi.sh --check` shows what is missing |
 | No camera | use a blue USB port. `build/apps/camera_probe` lists what it finds |
 | Slow video or lost frames | use the **fast** preset. `cat /sys/bus/usb/devices/2-*/speed` should say 5000 |
 | Tracking loses the target | choose something that stands out more, use the **fast** preset, or shorten the exposure |

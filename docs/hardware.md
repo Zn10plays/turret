@@ -92,10 +92,20 @@ TX and RX).
 | PWM | GPIO13, physical pin 33 | 15 kHz. 0 % released, 40 % at the start of the press, 55 % all the way |
 | DIR | GPIO12, physical pin 32 | held low all the time |
 
-The Pi's own PWM hardware makes the signal, which has to be switched on once with the
-setup script. It works only while the turret is armed and a person presses the trigger,
+The Pi's own PWM hardware makes the signal; `sudo deploy/setup-pi.sh` switches it on
+once. It works only while the turret is armed and a person presses the trigger,
 and only after the trigger was let go once since arming. It goes off by itself 0.1 s
-after the program stops asking for it.
+after the program stops asking for it, or dies.
+
+**Before connecting the motor driver,** measure against Ground with a multimeter:
+
+| | Pin 33 (PWM) | Pin 32 (DIR) |
+|---|---|---|
+| released | 0 V | 0 V |
+| light press of L2 | about 1.3 V | 0 V |
+| pressed all the way | about 1.8 V | 0 V |
+
+Don't use the Pi's headphone jack: it may use the same PWM hardware.
 
 ## Cameras
 

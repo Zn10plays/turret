@@ -120,10 +120,10 @@ restarts, and goes back by itself if the new version isn't healthy within 20 s.
 It refuses while the motors are armed or lent out. If the service runs but its
 page is dead, it can't tell and needs `--force`.
 
-After changing anything in `deploy/`, run `sudo deploy/install.sh` instead.
+After changing anything in `deploy/`, or getting a version that did, run `sudo deploy/install.sh` instead.
 
 `sudo deploy/uninstall.sh` removes everything but your config and data; `--purge` removes
-those too. To try the hotspot, log in over the cable and run
+those too. It leaves the settings made by `setup-pi.sh`. To try the hotspot, log in over the cable and run
 `sudo deploy/test-hotspot.sh 5`: a separate timer returns to Wi-Fi after 5 minutes, even
 if the login dies. If there is too little disk space: `sudo journalctl --vacuum-size=100M`.
 

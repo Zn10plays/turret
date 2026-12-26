@@ -8,6 +8,8 @@
 //   Square         on_toggle_cameras
 //   D-pad          on_nudge_roi (kRoiStep pixels)
 //   R1             on_snapshot
+//   L2             the launcher's trigger, the further the faster
+//   R2 (half way)  on_toggle_track
 //
 // The other buttons do nothing.
 
@@ -30,23 +32,26 @@ namespace turret {
 // Controller state from evdev events. No device needed: feed it input_events.
 class Ps4Pad {
 public:
-    enum class Button { Cross, Circle, Square, Triangle, L1, R1, Options, Up, Down, Left, Right, Count };
+    enum class Button { Cross, Circle, Square, Triangle, L1, R1, R2, Options, Up, Down, Left, Right, Count };
 
     // Raw stick range -> -1..1. No deadzone here, teleop.h does that.
     struct Calibration {
         int min = 0, max = 255;
         double Normalize(int raw) const;
+        double Pressed(int raw) const;  // L2, R2: 0 = released .. 1 = all the way
     };
 
     // What the device reports as its state right now, for Sync().
     struct Snapshot {
-        int left_y = 128, right_x = 128, hat_x = 0, hat_y = 0;
+        int left_y = 128, right_x = 128, hat_x = 0, hat_y = 0, l2 = 0, r2 = 0;
         bool cross = false, circle = false, square = false, triangle = false;
         bool l1 = false, r1 = false, options = false;
     };
 
     void OnPress(std::function<void(Button)> cb) { on_press_ = std::move(cb); }
-    void SetCalibration(Calibration left_y, Calibration right_x) { left_y_ = left_y; right_x_ = right_x; }
+    void SetCalibration(Calibration left_y, Calibration right_x, Calibration l2, Calibration r2) {
+        left_y_ = left_y; right_x_ = right_x; l2_ = l2; r2_ = r2;
+    }
 
     // Returns true if the kernel dropped events and the state must be re-read
     // from the device (Sync). Until then events are ignored.
@@ -58,14 +63,20 @@ public:
 
     double yaw() const { return yaw_; }      // -1..1, right
     double pitch() const { return pitch_; }  // -1..1, up
+    // L2, 0..1. Counts only once it was seen released since Reset(): plugging in
+    // a controller with L2 held must not start the motor.
+    double trigger() const { return trigger_ready_ ? trigger_ : 0; }
     bool down(Button b) const { return down_[static_cast<int>(b)]; }
 
 private:
     void Set(Button b, bool down, bool notify);
+    void SetL2(int raw);
+    void SetR2(int raw, bool notify);
 
     std::function<void(Button)> on_press_;
-    Calibration left_y_, right_x_;
-    double yaw_ = 0, pitch_ = 0;
+    Calibration left_y_, right_x_, l2_, r2_;
+    double yaw_ = 0, pitch_ = 0, trigger_ = 0;
+    bool trigger_ready_ = false;
     bool down_[static_cast<int>(Button::Count)] = {};
     bool dropped_ = false;
 };
@@ -75,6 +86,7 @@ struct Ps4Callbacks {
     std::function<void()> on_toggle_cameras;
     std::function<void(int dx, int dy)> on_nudge_roi;
     std::function<void()> on_snapshot;
+    std::function<void()> on_toggle_track;  // lock on, or drop the target
 };
 
 class Ps4Source : public ControlSource {
@@ -99,7 +111,7 @@ private:
     void Loop();
     void ReadDevice(int fd);  // until it disappears or Stop()
     void SyncFrom(int fd);
-    void PublishSticks(bool connected);
+    void PublishInput(bool connected);
     void PublishStatus(bool connected, const std::string& device);
     void Pressed(Ps4Pad::Button b);
     bool WaitStopped(std::chrono::milliseconds t);
