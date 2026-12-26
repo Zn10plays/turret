@@ -62,6 +62,22 @@ TEST_CASE("AimAt puts the crosshair on the target") {
     }
 }
 
+TEST_CASE("what is far outside the picture doesn't appear in it") {
+    CameraModel m = CameraModel::FromLens(2048, 1088, 5.5, 5.5);
+    m.distortion = {-0.2, 0, 0, 0, 0};   // turns back at 52 degrees
+    CHECK(m.Project({0.12, 0}, {}));
+    CHECK_FALSE(m.Project({0.18, 0}, {}));
+}
+
+TEST_CASE("LensIsUsable") {
+    CHECK(LensIsUsable(Tilted()));
+    CameraModel m = CameraModel::FromLens(2048, 1088, 8, 5.5);
+    m.distortion = {-0.15, 0.08, 0.0005, -0.0005, 0};
+    CHECK(LensIsUsable(m));
+    m.distortion = {-1.5, 0, 0, 0, 0};
+    CHECK_FALSE(LensIsUsable(m));
+}
+
 TEST_CASE("PoseHistory interpolates, carries on briefly and forgets") {
     using std::chrono::milliseconds;
     PoseHistory h;

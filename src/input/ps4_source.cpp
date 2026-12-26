@@ -22,9 +22,13 @@ namespace {
 using std::chrono::milliseconds;
 
 constexpr int kPollMs = 50;
-// The reading thread must have come round within this time for the sticks to
-// count, e.g. if a callback blocks it.
+// The reading thread must have come round within this time for the sticks and
+// L2 to count, e.g. if a callback blocks it.
 constexpr auto kStale = milliseconds(250);
+
+// L2 and R2 do not always come back to their very end, nor reach the other.
+constexpr double kTriggerDeadzone = 0.05, kTriggerFull = 0.95;
+constexpr double kR2Down = 0.5, kR2Up = 0.35;
 
 constexpr size_t kLongBits = 8 * sizeof(unsigned long);
 template <size_t N>
@@ -117,6 +121,22 @@ double Ps4Pad::Calibration::Normalize(int raw) const {
     return std::clamp((raw - center) / span, -1.0, 1.0);
 }
 
+double Ps4Pad::Calibration::Pressed(int raw) const {
+    if (max <= min) return 0.0;
+    const double x = (static_cast<double>(raw) - min) / (static_cast<double>(max) - min);
+    return std::clamp((x - kTriggerDeadzone) / (kTriggerFull - kTriggerDeadzone), 0.0, 1.0);
+}
+
+void Ps4Pad::SetL2(int raw) {
+    trigger_ = l2_.Pressed(raw);
+    if (trigger_ == 0) trigger_ready_ = true;
+}
+
+void Ps4Pad::SetR2(int raw, bool notify) {
+    const double x = r2_.Pressed(raw);
+    Set(Button::R2, x > (down(Button::R2) ? kR2Up : kR2Down), notify);
+}
+
 void Ps4Pad::Set(Button b, bool down, bool notify) {
     bool& now = down_[static_cast<int>(b)];
     if (now == down) return;
@@ -142,11 +162,14 @@ bool Ps4Pad::HandleEvent(const input_event& e) {
             case BTN_TL: Set(Button::L1, down, true); break;
             case BTN_TR: Set(Button::R1, down, true); break;
             case BTN_START: Set(Button::Options, down, true); break;
+            // BTN_TL2 and BTN_TR2 say the same as ABS_Z and ABS_RZ, only coarser.
         }
     } else if (e.type == EV_ABS) {
         switch (e.code) {
             case ABS_Y: pitch_ = -left_y_.Normalize(e.value); break;  // evdev: up = min
             case ABS_RX: yaw_ = right_x_.Normalize(e.value); break;
+            case ABS_Z: SetL2(e.value); break;
+            case ABS_RZ: SetR2(e.value, true); break;
             case ABS_HAT0X:
                 Set(Button::Left, e.value < 0, true);
                 Set(Button::Right, e.value > 0, true);
@@ -164,6 +187,8 @@ void Ps4Pad::Sync(const Snapshot& s) {
     dropped_ = false;
     pitch_ = -left_y_.Normalize(s.left_y);
     yaw_ = right_x_.Normalize(s.right_x);
+    SetL2(s.l2);
+    SetR2(s.r2, false);
     Set(Button::Cross, s.cross, false);
     Set(Button::Circle, s.circle, true);
     Set(Button::Square, s.square, false);
@@ -178,7 +203,8 @@ void Ps4Pad::Sync(const Snapshot& s) {
 }
 
 void Ps4Pad::Reset() {
-    yaw_ = pitch_ = 0;
+    yaw_ = pitch_ = trigger_ = 0;
+    trigger_ready_ = false;
     dropped_ = false;
     std::fill(std::begin(down_), std::end(down_), false);
 }
@@ -225,17 +251,18 @@ bool Ps4Source::WaitStopped(milliseconds t) {
 SourceInput Ps4Source::Read(Clock::time_point now) {
     std::lock_guard<std::mutex> l(input_m_);
     SourceInput in = input_;
-    if (now - alive_ > kStale) in.yaw_vel = in.pitch_vel = 0;
+    if (now - alive_ > kStale) in.yaw_vel = in.pitch_vel = in.trigger = 0;
     return in;
 }
 
-void Ps4Source::PublishSticks(bool connected) {
+void Ps4Source::PublishInput(bool connected) {
     SourceInput in;
     in.connected = connected;
     if (connected) {
         const double scale = pad_.down(Ps4Pad::Button::L1) ? teleop_.fine_scale : 1.0;
         in.yaw_vel = StickToVelocity(pad_.yaw(), teleop_.yaw, scale);
         in.pitch_vel = StickToVelocity(pad_.pitch(), teleop_.pitch, scale);
+        in.trigger = pad_.trigger();
     }
     std::lock_guard<std::mutex> l(input_m_);
     input_ = in;
@@ -268,6 +295,7 @@ void Ps4Source::Pressed(Ps4Pad::Button b) {
         case B::Triangle: push(MotionCommand::Type::Home); break;
         case B::Square: if (callbacks_.on_toggle_cameras) callbacks_.on_toggle_cameras(); break;
         case B::R1: if (callbacks_.on_snapshot) callbacks_.on_snapshot(); break;
+        case B::R2: if (callbacks_.on_toggle_track) callbacks_.on_toggle_track(); break;
         case B::Left: nudge(-1, 0); break;
         case B::Right: nudge(1, 0); break;
         case B::Up: nudge(0, -1); break;
@@ -288,7 +316,7 @@ void Ps4Source::Loop() {
             ReadDevice(fd);
             ::close(fd);
             pad_.Reset();
-            PublishSticks(false);
+            PublishInput(false);
             PublishStatus(false, "");
             if (!stop_) LOG_WARN("ps4") << "disconnected";
         }
@@ -298,7 +326,7 @@ void Ps4Source::Loop() {
 }
 
 void Ps4Source::SyncFrom(int fd) {
-    Ps4Pad::Calibration left_y, right_x;
+    Ps4Pad::Calibration left_y, right_x, l2, r2;
     Ps4Pad::Snapshot s;
     const auto abs = [fd](int code, int* value, Ps4Pad::Calibration* cal) {
         input_absinfo info = {};
@@ -308,6 +336,8 @@ void Ps4Source::SyncFrom(int fd) {
     };
     abs(ABS_Y, &s.left_y, &left_y);
     abs(ABS_RX, &s.right_x, &right_x);
+    abs(ABS_Z, &s.l2, &l2);
+    abs(ABS_RZ, &s.r2, &r2);
     abs(ABS_HAT0X, &s.hat_x, nullptr);
     abs(ABS_HAT0Y, &s.hat_y, nullptr);
     unsigned long keys[KEY_MAX / kLongBits + 1] = {};
@@ -320,13 +350,13 @@ void Ps4Source::SyncFrom(int fd) {
         s.r1 = HasBit(keys, BTN_TR);
         s.options = HasBit(keys, BTN_START);
     }
-    pad_.SetCalibration(left_y, right_x);
+    pad_.SetCalibration(left_y, right_x, l2, r2);
     pad_.Sync(s);
 }
 
 void Ps4Source::ReadDevice(int fd) {
     SyncFrom(fd);
-    PublishSticks(true);
+    PublishInput(true);
     pollfd pfd{fd, POLLIN, 0};
     input_event events[64];
     while (!stop_) {
@@ -344,7 +374,7 @@ void Ps4Source::ReadDevice(int fd) {
             }
             if (count == 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) return;
         }
-        PublishSticks(true);
+        PublishInput(true);
     }
 }
 

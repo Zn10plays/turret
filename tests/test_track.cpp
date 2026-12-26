@@ -12,6 +12,9 @@
 #include <unistd.h>
 
 #include "turret/camera/sim_camera.h"
+#include "turret/core/config.h"
+#include "turret/motion/gimbal.h"
+#include "turret/motion/sim_motor_bus.h"
 #include "turret/track/tracker.h"
 
 using namespace turret;
@@ -64,6 +67,17 @@ struct Loop {
     std::vector<uint8_t> shot;
     std::deque<std::optional<AimPoint>> commands;   // on their way to the motors
 
+    // The real Gimbal with simulated motors instead of the two axes.
+    std::unique_ptr<SimMotorBus> bus;
+    std::unique_ptr<Gimbal> gimbal;
+    void UseRealGimbal() {
+        motor_delay = 0.005;
+        bus = std::make_unique<SimMotorBus>(0.005);
+        gimbal = std::make_unique<Gimbal>(ParseConfig("").motion.gimbal, *bus);
+        REQUIRE(gimbal->Initialize());
+        gimbal->Arm();
+    }
+
     explicit Loop(const CameraModel& lens, TrackConfig c = {}) : scene(lens), seen_through(lens), model(lens), cfg(c) {}
     double t() const { return cycle * 0.005; }
     Clock::time_point At(double s) const { return zero + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(s)); }
@@ -91,6 +105,16 @@ struct Loop {
             // As Tracker::Read() does.
             aim = *follower.aim();
             aim->at = aim->After(std::chrono::duration<double>(At(t()) - aim->time).count() + motor_delay);
+        }
+        if (gimbal) {
+            if (aim) gimbal->SetAim(aim->at.yaw, aim->at.pitch, aim->velocity.yaw, aim->velocity.pitch);
+            gimbal->Update();
+            yaw.x = gimbal->yaw().position;
+            yaw.v = gimbal->yaw().velocity;
+            pitch.x = gimbal->pitch().position;
+            pitch.v = gimbal->pitch().velocity;
+            ++cycle;
+            return;
         }
         commands.push_back(aim);
         if (commands.size() > size_t(motor_delay / 0.005)) {
@@ -145,6 +169,24 @@ TEST_CASE("a drifting target is kept under the crosshair") {
     CAPTURE(rate, worst, std::sqrt(sum2 / n));
     CHECK(worst < 4);
     CHECK(std::sqrt(sum2 / n) < 1.5);
+}
+
+TEST_CASE("the real gimbal keeps a drifting target under the crosshair") {
+    Loop l(SimScene::DefaultLens());
+    l.UseRealGimbal();
+    l.scene.balloons = {Drifting(0.05)};
+    l.scene.balloons[0].centre.pitch = 0.02;
+    l.follower.Start(l.See(l.scene.balloons[0]));
+    REQUIRE(l.Until(TrackState::Track, 0.5));
+    while (l.t() < 2) l.Cycle();
+    double worst = 0;
+    while (l.t() < 14) {
+        l.Cycle();
+        worst = std::max(worst, l.Miss(l.scene.balloons[0]));
+        REQUIRE(l.follower.state() == TrackState::Track);
+        REQUIRE(l.gimbal->armed());
+    }
+    CHECK(worst < 4);
 }
 
 TEST_CASE("a target at rest is approached without swinging, even with a wrong focal length") {

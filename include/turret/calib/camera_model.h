@@ -53,6 +53,10 @@ struct CameraModel {
     Angles AimAt(Angles world) const;
 };
 
+// Whether every pixel of the sensor has a direction that leads back to it. Not
+// so for swapped or mistyped distortion numbers.
+bool LensIsUsable(const CameraModel& m);
+
 CameraGeometry ToGeometry(const std::string& camera, const CameraModel& m);
 
 }  // namespace turret

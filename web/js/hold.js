@@ -1,24 +1,29 @@
-// Press-and-hold button (pointer or the Enter key). `why()` returns the reason
-// it cannot be used, or null. Letting go, sliding off, blur, a hidden tab or
-// STOP before the time is up cancels it.
+// Something that needs a second of holding: a button (pointer or Enter) and
+// optionally a key, wired up elsewhere through begin() and cancel(). `why()`
+// returns the reason it cannot be used, or null. Letting go, sliding off, blur,
+// a hidden tab or STOP before the time is up cancels it.
 
 const HOLD_MS = 1000;
 
-export function setupHold(button, { why, done }) {
+export function setupHold(button, { why, done, refused = () => {}, changed = () => {} }) {
   let timer = 0;
+  const set = (on) => { button.classList.toggle('holding', on); changed(on); };
   const cancel = () => {
+    if (!timer) return;
     clearTimeout(timer);
     timer = 0;
-    button.classList.remove('holding');
+    set(false);
   };
   const begin = () => {
-    if (timer || button.disabled || why()) return;
-    button.classList.add('holding');
+    if (timer) return;
+    const reason = why();
+    if (reason) { refused(reason); return; }
     timer = setTimeout(() => {
-      const ok = timer && !why() && !document.hidden && document.hasFocus();
+      const ok = !why() && !document.hidden && document.hasFocus();
       cancel();
       if (ok) done();
     }, HOLD_MS);
+    set(true);
   };
   button.style.setProperty('--hold-ms', `${HOLD_MS}ms`);
   button.addEventListener('pointerdown', (e) => {
@@ -28,7 +33,7 @@ export function setupHold(button, { why, done }) {
     begin();
   });
   button.addEventListener('pointermove', (e) => {
-    if (!timer) return;
+    if (!timer || !button.hasPointerCapture(e.pointerId)) return;
     const b = button.getBoundingClientRect();
     if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) cancel();
   });
@@ -43,5 +48,5 @@ export function setupHold(button, { why, done }) {
   window.addEventListener('blur', cancel);
   window.addEventListener('turret-stop', cancel);
   document.addEventListener('visibilitychange', cancel);
-  return { cancel, get holding() { return timer !== 0; } };
+  return { begin, cancel };
 }

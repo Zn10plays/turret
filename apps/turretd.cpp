@@ -1,5 +1,5 @@
 // The turret service: wires the modules together and waits to be stopped.
-// Everything interesting lives in the modules; see docs/architecture.md.
+// Everything interesting lives in the modules; see docs/development.md.
 //
 //   turretd --config config/dev.yaml      simulated, no root, port 8081
 //   turretd --config FILE --check         validate the config and exit
@@ -63,6 +63,23 @@ std::unique_ptr<camera::CameraDriver> MakeCameras(const CamerasConfig& cfg, cons
     return std::make_unique<camera::SimDriver>(world);
 }
 
+// R2: drop the target, or lock on to what is under the crosshair.
+void ToggleTrack(const StateStore& state, TrackerControl& tracker) {
+    const SystemState s = state.Get();
+    if (s.track.state != TrackState::Off) return tracker.Drop();
+    for (const CameraStatus& camera : s.vision.cameras) {
+        if (camera.state != CameraState::Streaming) continue;
+        for (const CameraGeometry& g : s.calibration.cameras) {
+            if (g.camera != camera.name) continue;
+            std::string error;
+            if (!tracker.Lock(g.camera, g.crosshair_x, g.crosshair_y, true, &error))
+                LOG_WARN("ps4") << "can't lock on: " << error;
+            return;
+        }
+    }
+    LOG_WARN("ps4") << "can't lock on: no camera is streaming";
+}
+
 int Run(const Config& cfg) {
     // Block the stop signals before any thread exists, so only the main
     // thread's sigtimedwait() below ever sees them.
@@ -73,10 +90,10 @@ int Run(const Config& cfg) {
     pthread_sigmask(SIG_BLOCK, &stop_signals, nullptr);
     signal(SIGPIPE, SIG_IGN);
 
-    LOG_INFO("turretd") << cfg.service.name << " " << TURRET_VERSION << " starting";
-
-    // Before any thread exists, it may fork.
+    // First of all: it forks, and logging starts a thread.
     const std::unique_ptr<TriggerOutput> trigger = OpenTriggerOutput(cfg.trigger);
+
+    LOG_INFO("turretd") << cfg.service.name << " " << TURRET_VERSION << " starting";
 
     // Order matters: things are destroyed in reverse, users before what they use.
     StateStore state;
@@ -84,6 +101,11 @@ int Run(const Config& cfg) {
     PoseHistory poses;
     WebSource web_source(cfg.motion.teleop, std::chrono::milliseconds(cfg.input.web_jog_timeout_ms));
     camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state, MakeCameras(cfg.cameras, poses));
+
+    CalibrationService calibration(cfg.cameras, state);
+    Tracker tracker(cfg.track, {&cameras, &poses,
+                                [&](const std::string& camera) { return calibration.ModelFor(camera); },
+                                [&](const Observation& o) { calibration.Observe(o); }, &state});
 
     std::unique_ptr<Ps4Source> ps4;
     if (cfg.input.ps4_enabled) {
@@ -93,14 +115,10 @@ int Run(const Config& cfg) {
             [&] {
                 std::string msg;
                 if (!cameras.RequestSnapshot(&msg)) LOG_WARN("ps4") << "snapshot: " << msg;
-            }};
+            },
+            [&] { ToggleTrack(state, tracker); }};
         ps4 = std::make_unique<Ps4Source>(cfg.motion.teleop, commands, state, cb);
     }
-
-    CalibrationService calibration(cfg.cameras, state);
-    Tracker tracker(cfg.track, {&cameras, &poses,
-                                [&](const std::string& camera) { return calibration.ModelFor(camera); },
-                                [&](const Observation& o) { calibration.Observe(o); }, &state});
 
     // Who may move the gimbal, highest priority first.
     std::vector<ControlSource*> sources;

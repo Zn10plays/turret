@@ -194,6 +194,13 @@ if (( ufw_on )); then
     fi
 fi
 
+# ---- Raspberry Pi settings ------------------------------------------------
+if [[ -z $root ]]; then
+    step "Raspberry Pi settings (trigger PWM, cameras, processor)"
+    "$src/deploy/setup-pi.sh" --check \
+        || warn "do this once: sudo deploy/setup-pi.sh (without it the trigger does not work)"
+fi
+
 # ---- Program files and start -------------------------------------------
 deploy_args=(--source "$src")
 [[ -n $root ]] && deploy_args+=(--root "$root" --files-only --skip-tests)

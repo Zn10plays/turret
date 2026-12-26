@@ -324,7 +324,7 @@ double SimCamera::ResultingFrameRate() const {
         cap = world_->rate_cap_;
     }
     // Read-out and exposure limits fitted to the real camera's measurements
-    // (docs/cameras.md): 169 fps full frame, 376 at 480 rows, 484 at 2 ms.
+    // (docs/hardware.md): 169 fps full frame, 376 at 480 rows, 484 at 2 ms.
     const int rows = c.roi.height > 0 ? c.roi.height : SimWorld::kHeight;
     double hz = std::min({cap, 1e6 / (75.0 + 5.37 * rows), 1e6 / (65.0 + c.exposure_us)});
     if (c.frame_rate_hz > 0 && c.trigger == TriggerMode::FreeRun) hz = std::min(hz, c.frame_rate_hz);

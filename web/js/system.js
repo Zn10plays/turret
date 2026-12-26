@@ -1,24 +1,22 @@
-// System section: health, network, log.
+// System panel: health, network, log.
 
-import { $, el, icon, setIcon, setText, show, setDisabled, report, confirmIn, capital, fixed } from './ui.js';
+import { el, icon, setIcon, setText, show, setDisabled, report, confirmIn, capital, fixed } from './ui.js';
 
-export const HOTSPOT_NAME = 'turret';
-export const HOTSPOT_URL = 'http://10.42.0.1:8080';
+const HOTSPOT_NAME = 'turret';
+const HOTSPOT_URL = 'http://10.42.0.1:8080';
 const PI_NAME_URL = 'http://pi.local:8080';
 const LOG_MAX = 1000;
 const LEVELS = { info: 0, warn: 1, warning: 1, error: 2 };
 
-export function setupSystem(link, { onNetworkSwitch }) {
-  const host = $('system');
-
+export function setupSystem(link, host, { onNetworkSwitch }) {
   // ----------------------------------------------------------------- health
-  const list = el('ul', { class: 'health frozen' });
+  const list = el('ul', { class: 'health' });
   const rows = {};
-  for (const [key, name] of [['motors', 'Motors'], ['loop', 'Control loop'], ['ps4', 'PS4 controller'], ['cameras', 'Cameras'], ['loans', 'Loans']]) {
+  for (const [key, name] of [['motors', 'Motors'], ['loop', 'Control loop'], ['trigger', 'Trigger'], ['ps4', 'Controller'], ['cameras', 'Camera'], ['track', 'Tracking']]) {
     rows[key] = { icon: icon('unknown'), text: el('span', { class: 'what', text: '-' }) };
     list.append(el('li', {}, rows[key].icon, el('strong', { text: name }), rows[key].text));
   }
-  const version = el('p', { class: 'hint' });
+  const version = el('p', { class: 'dim' });
   const row = (key, level, text) => {
     setIcon(rows[key].icon, { ok: 'ok', off: 'off', bad: 'fault' }[level]);
     rows[key].icon.parentElement.dataset.level = level;
@@ -37,11 +35,14 @@ export function setupSystem(link, { onNetworkSwitch }) {
     else row('motors', 'ok', `Both answering${sim}`);
 
     row('loop', m.state === 'on_loan' || m.state === 'unavailable' ? 'off' : 'ok',
-      `${fixed(m.loop_hz, 0)} Hz, worst cycle ${fixed(m.loop_worst_ms, 1)} ms, ${m.overruns} overruns`);
+      `${fixed(m.loop_hz, 0)} Hz, worst ${fixed(m.loop_worst_ms, 1)} ms${m.overruns ? `, ${m.overruns} late` : ''}`);
+
+    const t = m.trigger || {};
+    row('trigger', t.available ? 'ok' : t.driver === 'none' ? 'off' : 'bad', t.available ? `Ready${t.driver === 'sim' ? ' (simulated)' : ''}`
+      : t.error || (t.driver === 'none' ? 'Turned off in the configuration' : 'Not available'));
 
     const p = s.ps4;
-    row('ps4', p.connected ? 'ok' : 'off', !p.enabled ? 'Turned off in the configuration'
-      : p.connected ? p.device || 'Connected' : 'Not connected. Pair or switch it on at any time.');
+    row('ps4', p.connected ? 'ok' : 'off', !p.enabled ? 'Turned off in the configuration' : p.connected ? p.device || 'Connected' : 'Not connected');
 
     const bad = (v.cameras || []).filter((c) => c.state === 'error');
     const here = (v.cameras || []).filter((c) => c.state !== 'absent');
@@ -55,20 +56,19 @@ export function setupSystem(link, { onNetworkSwitch }) {
         + (v.simulated ? ' (simulated)' : '') + pair);
     }
 
-    const loans = [];
-    if (m.state === 'on_loan') loans.push(`motors to ${m.loaned_to}`);
-    if (v.loaned_to) loans.push(`cameras to ${v.loaned_to}`);
-    row('loans', 'off', loans.length ? capital(loans.join(', ')) : 'Nothing on loan');
+    const k = s.track || {};
+    row('track', k.enabled ? 'ok' : 'off', !k.enabled ? 'Turned off in the configuration'
+      : k.state === 'off' ? k.message || 'Ready' : `${fixed(k.fps, 0)} fps, ${fixed(k.latency_ms, 0)} ms behind`);
     setText(version, link.version ? `Version ${link.version}` : '');
   }
 
   // ---------------------------------------------------------------- network
   const net = { mode: el('dd'), ssid: el('dd'), signal: el('dd'), addresses: el('dd') };
-  const netList = el('dl', { class: 'frozen' }, el('dt', { text: 'Wi-Fi' }), net.mode, el('dt', { text: 'Network' }), net.ssid,
+  const netList = el('dl', {}, el('dt', { text: 'Wi-Fi' }), net.mode, el('dt', { text: 'Network' }), net.ssid,
     el('dt', { text: 'Signal' }), net.signal, el('dt', { text: 'Addresses' }), net.addresses);
   const netBtn = el('button', { type: 'button' });
   const netConfirm = el('div', { class: 'slot' });
-  const netNote = el('p', { class: 'hint' });
+  const netNote = el('p', { class: 'dim' });
   const port = location.port ? `:${location.port}` : '';
   const isWired = (a) => /^(eth|en)/.test(a.interface);
 
@@ -159,16 +159,14 @@ export function setupSystem(link, { onNetworkSwitch }) {
     if (following) toEnd();
   });
 
-  host.append(
-    el('div', { class: 'panel' }, el('h2', { text: 'Health' }), list, version),
-    el('div', { class: 'panel' }, el('h2', { text: 'Network' }), netList, netBtn, netConfirm, netNote),
-    el('div', { class: 'panel wide' }, el('h2', { text: 'Log' }), el('div', { class: 'row' }, filters, pause), box));
+  host.append(list, version,
+    el('h3', { text: 'Network' }), netList, netBtn, netConfirm, netNote,
+    el('h3', { text: 'Log' }), el('div', { class: 'row' }, filters, pause), box);
   redraw();
 
   return {
     scrollLog: toEnd,
     render() {
-      if (!link.state) { netBtn.disabled = true; setText(netBtn, 'Switch to hotspot'); return; }
       if (link.live) renderHealth(link.state);
       renderNetwork(link.state);
     },
