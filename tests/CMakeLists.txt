@@ -23,6 +23,8 @@ if(TURRET_WITH_MOTEUS)
 endif()
 turret_test(trigger LIBS turret_trigger)
 turret_test(camera_model LIBS turret_calib)
+turret_test(calib_motion LIBS turret_calib)
+turret_test(calib_service LIBS turret_calib)
 turret_test(cameras LIBS turret_vision)
 
 # Platform: loans, network, deployment

@@ -30,6 +30,16 @@ Pixel Distort(Pixel n, const std::array<double, 5>& d) {
             n.y * k + d[2] * (r2 + 2 * n.y * n.y) + 2 * d[3] * n.x * n.y};
 }
 
+// Past some radius the polynomial may turn back: what is far outside the
+// picture would then seem to be inside it.
+bool FoldsBefore(double r2, const std::array<double, 5>& d) {
+    for (int i = 1; i <= 8; ++i) {
+        const double s = r2 * i / 8;
+        if (1 + s * (3 * d[0] + s * (5 * d[1] + s * 7 * d[4])) <= 0) return true;
+    }
+    return false;
+}
+
 Vec3 ToVector(Angles a) {
     return TurnYaw(TurnPitch({0, 0, 1}, a.pitch * kTau), a.yaw * kTau);
 }
@@ -70,9 +80,8 @@ std::optional<Pixel> CameraModel::HeadToPixel(const Vec3& v) const {
     const Vec3 ray = TurnRoll(TurnPitch(TurnYaw(v, -mount_yaw * kRad), -mount_pitch * kRad), -mount_roll * kRad);
     if (ray[2] < 0.05) return std::nullopt;
     const Pixel n{ray[0] / ray[2], ray[1] / ray[2]};
-    // Past the corners of the sensor the polynomial may fold back into it.
     const double edge = 1.5 * std::hypot(width / fx, height / fy);
-    if (std::hypot(n.x, n.y) > edge) return std::nullopt;
+    if (std::hypot(n.x, n.y) > edge || FoldsBefore(n.x * n.x + n.y * n.y, distortion)) return std::nullopt;
     const Pixel d = Distort(n, distortion);
     return Pixel{d.x * fx + cx, d.y * fy + cy};
 }
@@ -94,6 +103,16 @@ Angles CameraModel::AimAt(Angles world) const {
     double yaw = std::atan2(w[0], w[2]) - std::atan2(v[0], v[2]);
     yaw = std::remainder(yaw, kTau);
     return {yaw / kTau, pitch / kTau};
+}
+
+bool LensIsUsable(const CameraModel& m) {
+    for (int i = 0; i <= 8; ++i)
+        for (int j = 0; j <= 8; ++j) {
+            const Pixel p{(m.width - 1) * i / 8.0, (m.height - 1) * j / 8.0};
+            const auto back = m.HeadToPixel(m.PixelToHead(p));
+            if (!back || !(std::hypot(back->x - p.x, back->y - p.y) < 0.5)) return false;
+        }
+    return true;
 }
 
 CameraGeometry ToGeometry(const std::string& camera, const CameraModel& m) {
