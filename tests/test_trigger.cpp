@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_all.hpp>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -256,6 +257,19 @@ TEST_CASE("pwm: off when turretd is killed, and the helper ends") {
     CHECK(Within(1000ms, [&] { return !pi.dir_held(); }));
     ::waitpid(turretd, nullptr, 0);
     CHECK(Within(1000ms, [&] { return !Alive(helpers[0]); }));
+}
+
+TEST_CASE("pwm: the helper keeps nothing else of turretd's open") {
+    FakePi pi;
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    const auto out = pi.Open();
+    REQUIRE(out->status().available);
+    ::close(fds[1]);
+    pollfd p{fds[0], POLLIN, 0};
+    CHECK(::poll(&p, 1, 3000) == 1);  // end of file
+    CHECK((p.revents & POLLHUP) != 0);
+    ::close(fds[0]);
 }
 
 TEST_CASE("pwm: off when turretd is stopped") {
