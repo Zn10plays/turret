@@ -187,23 +187,30 @@ TEST_CASE("the gimbal's own movement is no movement of the target") {
 }
 
 TEST_CASE("a short while behind something") {
+    // Slowly, the visible part of it looks like a target that shrinks and stops.
+    struct Case { double speed, post, width, level; int cycles; };
+    const Case k = GENERATE(Case{0.05, 0.05, 0.008, 40, 2}, Case{0.02, 0.035, 0.0035, 40, 7}, Case{0.02, 0.035, 0.0035, 225, 7},
+                            Case{0.02, 0.035, 0.006, 225, 2}, Case{0.03, 0.035, 0.012, 40, 7});
+    CAPTURE(k.speed, k.width, k.level, k.cycles);
     Loop l(SimScene::DefaultLens());
-    l.scene.balloons = {Drifting(0.05)};
-    // A post 0.008 rev wide: hidden for about 0.2 s, half hidden for longer.
-    l.scene.boards = {{{0.05, 0.03}, 0.008, 0.05, 95, -1, true}};
+    l.cycles_per_picture = k.cycles;
+    l.scene.balloons = {Drifting(k.speed)};
+    l.scene.balloons[0].level = k.level;
+    l.scene.boards = {{{k.post, 0.03}, k.width, 0.05, 95, -1, true}};
     l.pitch.x = 0.02;
     l.follower.Start(l.See(l.scene.balloons[0]));
     REQUIRE(l.Until(TrackState::Track, 0.5));
     bool coasted = false;
-    while (l.t() < 2.5) {
+    while (l.t() < (k.post + 0.02) / k.speed + 1) {
         l.Cycle();
         coasted |= l.follower.state() == TrackState::Coast;
         REQUIRE(l.follower.state() != TrackState::Off);
         if (l.t() > 1) REQUIRE(l.follower.aim());
     }
-    CHECK(coasted);
+    if (k.width > 0.0061) CHECK(coasted);              // hidden altogether
     CHECK(l.follower.state() == TrackState::Track);
-    CHECK(l.Miss(l.scene.balloons[0]) < 4);
+    // The dark side of the bright one is as bright as the sky: 4 pixels off.
+    CHECK(l.Miss(l.scene.balloons[0]) < (k.level > 200 ? 6 : 4));
 }
 
 TEST_CASE("lost for good: first the aim rests, then it ends") {

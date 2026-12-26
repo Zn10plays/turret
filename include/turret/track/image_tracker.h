@@ -23,6 +23,7 @@ public:
         double sigma = 1;                // likely error, pixels
         bool outline = false;            // measured by its outline
         bool partly = false;             // partly outside the picture
+        double aspect = 0;               // width / height of the outline, even of a wrong one
     };
 
     // Take what is at (or next to) this point as the target. False if there is
@@ -49,7 +50,9 @@ private:
     double size_ = 0, width_ = 0, height_ = 0;
     double ratio_ = 1;            // window scale / size: how the filter has learned the target
     double contrast_ = 0;         // sign only matters
+    double aspect_ = 1;           // width / height
     bool has_outline_ = false;    // at the start: refuse look-alikes without one when searching
+    bool missed_ = false;         // not found where expected in the last picture
     int step_ = 0;                // of the search
     bool larger_ = true;          // the other scale to try next; the same again after a success
     double unlearned_ = 0;        // seconds seen since the filter last learned

@@ -120,7 +120,7 @@ TEST_CASE("a balloon that comes closer") {
         if (i == 0) REQUIRE(run.t.Start(im, 300, 250));
         else run.Step(im, 300 + 0.4 * i, 250);
     }
-    CHECK(run.lost == 0);
+    CHECK(run.lost <= (cluttered ? 2 : 0));       // single pictures are bridged
     CHECK(run.worst < (cluttered ? 12 : 2));
     CHECK(run.t.size() == Approx(2 * r).epsilon(cluttered ? 0.35 : 0.1));
 }

@@ -13,6 +13,8 @@ constexpr double kMaxSize = Window::kMaxScale * kOutlineCells;   // pixels
 constexpr double kMinWindow = 64;        // pixels: room to move for small targets
 constexpr double kPlainSize = 40;        // pixels, assumed size of a target without outline
 constexpr double kPsrLost = 6.5, kPsrSure = 14, kPsrFar = 9;
+constexpr double kClear = 0.8;
+constexpr double kDoubtful = 0.45;       // confidence: good enough to follow, not to learn from
 constexpr int kPlacesPerCall = 2;        // of a wider search
 constexpr double kScaleStep = 1.04;
 constexpr double kLearnEvery = 0.024;    // s; the target changes no faster, and it costs a transform
@@ -66,6 +68,7 @@ bool ImageTracker::Start(const GrayImage& image, double x, double y) {
         size_ = b.diameter() * scale;
         width_ = b.width * scale;
         height_ = b.height * scale;
+        aspect_ = b.width / b.height;
         bx = window_.PictureX(b.x);
         by = window_.PictureY(b.y);
     }
@@ -81,6 +84,7 @@ bool ImageTracker::Start(const GrayImage& image, double x, double y) {
     step_ = 0;
     grow_ = 1;
     unlearned_ = 0;
+    missed_ = false;
     Choose(image, bx, by);
     return true;
 }
@@ -103,7 +107,14 @@ ImageTracker::Found ImageTracker::Look(const GrayImage& image, double x, double 
     const double ratio = b.found ? b.diameter() / cells : 0;
     const bool same = b.found && !b.cut_off && b.contrast * contrast_ > 0 && ratio > 0.75 && ratio < 1.33 &&
                       std::hypot(b.x - cx, b.y - cy) < 0.4 * cells;
-    if (same && has_outline_) {
+    // Coming closer or going away it keeps its shape. Something passing in front
+    // takes away one side first; the rest is no measure of centre or size.
+    bool whole = false;
+    if (same) {
+        f.aspect = b.width / b.height;
+        whole = std::abs(std::log(f.aspect / aspect_)) < 0.12 + 1.5 / std::min(b.width, b.height);
+    }
+    if (same && whole && has_outline_) {
         f.outline = true;
         f.x = window_.PictureX(b.x);
         f.y = window_.PictureY(b.y);
@@ -118,14 +129,18 @@ ImageTracker::Found ImageTracker::Look(const GrayImage& image, double x, double 
                    cy - cells / 2 < window_.y0 || cy + cells / 2 > window_.y1;
         f.x = window_.PictureX(cx);
         f.y = window_.PictureY(cy);
-        if (f.partly) f.sigma += 0.05 * size_;
+        if (f.partly || (same && has_outline_)) f.sigma += 0.05 * size_;
+        if (same && has_outline_) f.confidence = std::min(f.confidence, kDoubtful);   // partly hidden
     }
-    f.ok = far ? m.psr > kPsrFar && (f.outline || !has_outline_) : f.confidence >= 0.2;
+    // Without the outline it had, much else resembles it a little: the edge of
+    // what it went behind, for one. So it must be clearer to be found again.
+    const bool sure = f.outline || !has_outline_ || f.confidence >= kClear;
+    f.ok = far ? m.psr > kPsrFar && sure : f.confidence >= 0.2 && (sure || !missed_);
     if (f.x < -0.25 * size_ || f.y < -0.25 * size_ || f.x > image.width + 0.25 * size_ || f.y > image.height + 0.25 * size_) f.ok = false;
     if (!f.ok) f.confidence = 0;
 
     // Without an outline: is it larger or smaller by now?
-    if (f.ok && !f.outline && !f.partly && !far && unlearned_ >= kLearnEvery) {
+    if (f.ok && !f.outline && !f.partly && !far && sure && f.confidence > kDoubtful && unlearned_ >= kLearnEvery) {
         const double k = larger_ ? kScaleStep : 1 / kScaleStep;
         Cut(image, f.x, f.y, std::clamp(scale * k, Window::kMinScale, Window::kMaxScale), &window_);
         const CorrelationFilter::Match other = filter_.Find(window_);
@@ -137,6 +152,7 @@ ImageTracker::Found ImageTracker::Look(const GrayImage& image, double x, double 
 
 ImageTracker::Found ImageTracker::Find(const GrayImage& image, double x, double y, double radius) {
     Found best = Look(image, x, y, false);
+    missed_ = !best.ok;
     if (best.ok || radius <= 0) return best;
     // Rings of overlapping windows around the expected place, a few per call.
     const double pitch = 0.45 * Window::kSize * std::clamp(size_ * ratio_, Window::kMinScale, Window::kMaxScale);
@@ -162,6 +178,8 @@ ImageTracker::Found ImageTracker::Find(const GrayImage& image, double x, double 
 }
 
 void ImageTracker::Accept(const GrayImage& image, const Found& f, double dt) {
+    // Things may turn round, but not as quickly as something passes in front.
+    if (f.ok && f.aspect > 0) aspect_ *= std::pow(f.aspect / aspect_, Smooth(dt, 2.0));
     if (!f.ok || f.partly) return;
     const bool due = unlearned_ >= kLearnEvery;    // before this picture: as in Look()
     unlearned_ += dt;
@@ -178,8 +196,10 @@ void ImageTracker::Accept(const GrayImage& image, const Found& f, double dt) {
     }
     size_ = std::clamp(size_, 3.0, kMaxSize);
     // Never learn from a doubtful picture, it may show what hides the target.
-    if (f.confidence < 0.5 || !due) return;
-    const double rate = Smooth(unlearned_, f.outline ? 0.3 : 0.6);
+    if (f.confidence <= kDoubtful || !due) return;
+    // Its outline gone, it may be in front of something, or behind it.
+    if (has_outline_ && !f.outline && f.confidence < kClear) return;
+    const double rate = Smooth(unlearned_, f.outline ? 0.3 : has_outline_ ? 2.0 : 0.6);
     unlearned_ = 0;
     const double cells = 1 / ratio_;
     const bool small = size_ < kMinWindow / Window::kSize * Cells();
