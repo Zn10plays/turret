@@ -6,6 +6,12 @@ Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 
 <!-- IMAGE: docs/images/turret-view.png -->
 
+> [!NOTE]
+> **Being built right now** (December 2026): mouse aiming and the full-screen page,
+> tracking, calibration, the trigger, and `setup_pi.sh`. This page already describes
+> them. Until they are in, the web page still has on-screen sticks, and the PS4
+> triggers do nothing.
+
 | | |
 |---|---|
 | **Moves** | yaw and pitch, ±0.5 turn each, two moteus motors at 200 Hz |

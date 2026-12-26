@@ -1,5 +1,5 @@
 // turretctl: command line for the turret service. See Usage() and
-// docs/deployment.md.
+// docs/development.md.
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>

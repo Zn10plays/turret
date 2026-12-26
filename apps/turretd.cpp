@@ -1,5 +1,5 @@
 // The turret service: wires the modules together and waits to be stopped.
-// Everything interesting lives in the modules; see docs/architecture.md.
+// Everything interesting lives in the modules; see docs/development.md.
 //
 //   turretd --config config/dev.yaml      simulated, no root, port 8081
 //   turretd --config FILE --check         validate the config and exit

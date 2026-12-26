@@ -1,4 +1,4 @@
-// Gimbal implementation. Read docs/gimbal.md first; the header explains the
+// Gimbal implementation. Read docs/reference.md first; the header explains the
 // public contract, this file the mechanics.
 
 #include "turret/motion/gimbal.h"

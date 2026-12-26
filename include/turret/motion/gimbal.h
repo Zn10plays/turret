@@ -1,6 +1,6 @@
 #pragma once
 // Two-axis (yaw / pitch) gimbal logic: modes, soft limits and safety trips on
-// top of a MotorBus. See docs/gimbal.md.
+// top of a MotorBus. See docs/reference.md.
 //
 // Usage (one thread owns the Gimbal; it is not thread-safe):
 //

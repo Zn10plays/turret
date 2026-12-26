@@ -1,4 +1,4 @@
-# Turret configuration for the real hardware. Docs: docs/configuration.md
+# Turret configuration for the real hardware. Docs: docs/reference.md
 # Unknown keys and out-of-range values stop the service at start-up with a
 # message. Relative paths are relative to this file.
 
