@@ -9,8 +9,9 @@ Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 *The page in demo mode, locked on to a target.*
 
 > [!NOTE]
-> **Being built right now** (December 2026): tracking and calibration. Aiming with the
-> mouse and firing are in, but were only tested in simulation so far. Before the first
+> **Being built right now** (December 2026): tracking, and with it the calibration by
+> moving. Mouse aiming, firing and the checkerboard calibration are in, but were only
+> tested in simulation so far. Before the first
 > real use, do the [first power-up checks](docs/hardware.md#first-power-up). To see
 > tracking on simulated data, open the page with `?demo=track`.
 
@@ -241,23 +242,32 @@ step makes it more exact, mainly for fast targets and away from the centre:
 | Distortion | how the lens bends the picture at the edges | recommended | checkerboard |
 | Tilt | how the camera sits on the head | recommended | calibration by moving |
 | Crosshair | where the launcher really hits | yes, to hit | set it on the page |
-| Offset | distance between camera and launcher | no | matters only up close: 10 cm is about 1.1° at 5 m |
+| Offset | distance between camera and launcher | no | covered by the crosshair, at the distance it was set for |
 
-**Set the crosshair.** Fire at a wall at the distance you'll use, open *Aim* on the
-page, and move the crosshair to where it hit.
+**Set the crosshair.** Fire at a wall at the distance you usually shoot from, open *Aim*
+on the page, and move the crosshair to where it hit. It is exact at that distance. With the
+launcher 10 cm beside the camera, a shot at twice or at nearly no distance lands up to 10 cm off.
 
-**Calibrate by moving** (no tools, about a minute). In *Aim*, start the calibration,
-click on a fixed object that stands out, and move the turret so that the object
-wanders all over the picture. The page says when there is enough.
+**Calibrate the lens with a checkerboard** (about 15 minutes, once per lens):
 
-**Calibrate with a checkerboard** (the most exact). Switch to the **full** preset,
-take about 15 snapshots of the board at different places and angles, then:
+1. `build/apps/turret_calibrate --print board.svg`, print it at 100 %, stick it to
+   something flat and measure one square.
+2. Switch to the **full** preset and take 10 to 20 snapshots. Move the board all over the
+   picture, also into the corners, and tilt it in some of them.
+3. Give it the snapshots, with the size of your square in mm:
 
-<!-- MERGE: options -->
 ```bash
-build/apps/turret_calibrate --board 9x6 --square 25 --serial 21720592 \
+sudo build/apps/turret_calibrate --board 9x6 --square 25 --serial 21720592 \
     --out /var/lib/turret/calibration /var/lib/turret/snapshots/*.png
 ```
+
+It shows the error of each picture. The running service uses the result at once.
+
+**Calibrate the tilt by moving** (a few minutes, no tools). In *Aim*, start the
+calibration, click on a still object that stands out, and move the turret slowly by hand.
+The page tells you which way until it has enough. Without a checkerboard calibration this
+also measures the lens, a little less exactly. The object should be **10 m away or more**:
+nearer, the distance between the camera and the axes falsifies the lens (about 3 % at 3 m).
 
 ## How it works
 

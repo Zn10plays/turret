@@ -165,4 +165,25 @@ Outside the program, every command also carries `watchdog_s`, and
 
 ## Calibration file
 
-<!-- MERGE: calibration file format -->
+One file per camera, `/var/lib/turret/calibration/<serial>.yaml`. It is written by the
+page and by `turret_calibrate`, and can be written by hand from any other tool's result.
+Changes are used at once. Every part may be missing; a part with a mistake is left out and
+reported in the log.
+
+```yaml
+serial: "21720592"
+sensor: {width: 2048, height: 1088}
+lens:                                   # pixels of the full sensor
+  fx: 1455                              # only fx is needed
+  fy: 1455
+  cx: 1023.5
+  cy: 543.5
+  distortion: [-0.12, 0.08, 0, 0, 0]    # k1 k2 p1 p2 k3, as in OpenCV and Kalibr (radtan)
+  source: board
+mount: {yaw: 0, pitch: 0, roll: 0.8}    # tilt of the camera on the head, degrees
+crosshair: {x: 1040, y: 512}            # where the launcher points
+```
+
+Delete the file after changing the lens. Until then the log warns when it doesn't fit
+`cameras.lens_mm`. The service rewrites the file when something is saved, so your own
+comments in it get lost.

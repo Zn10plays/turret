@@ -23,6 +23,11 @@ if(TURRET_WITH_MOTEUS)
 endif()
 turret_test(trigger LIBS turret_trigger)
 turret_test(camera_model LIBS turret_calib)
+turret_test(calib_motion LIBS turret_calib)
+turret_test(calib_service LIBS turret_calib)
+turret_test(calib_board LIBS turret_board opencv_imgproc opencv_imgcodecs)
+target_compile_definitions(test_calib_board PRIVATE TURRET_CALIBRATE="$<TARGET_FILE:turret_calibrate>")
+add_dependencies(test_calib_board turret_calibrate)
 turret_test(cameras LIBS turret_vision)
 
 # Platform: loans, network, deployment

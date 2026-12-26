@@ -6,6 +6,10 @@ target_link_libraries(camera_probe turret_camera)
 add_executable(turretctl turretctl.cpp)
 target_link_libraries(turretctl turret_core)
 
+# Lens calibration from pictures of a checkerboard
+add_executable(turret_calibrate turret_calibrate.cpp)
+target_link_libraries(turret_calibrate turret_board opencv_imgcodecs)
+
 # The service
 add_executable(turretd turretd.cpp)
 target_link_libraries(turretd turret_web turret_track turret_calib turret_vision turret_motion turret_input turret_core)
