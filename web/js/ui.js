@@ -97,7 +97,6 @@ export function confirmIn(slot, { lines, yes, no = 'Cancel' }) {
 }
 
 // ------------------------------------------------------------------ format
-export const deg = (rev) => `${fixed(rev * 360, 1)}°`;
 export function fixed(v, digits) {
   if (!Number.isFinite(v)) return '-';
   const s = v.toFixed(digits);

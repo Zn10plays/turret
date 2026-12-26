@@ -1,5 +1,6 @@
 // Aim panel: mouse speed, where the launcher points, calibration by motion.
 
+import { takesKeys } from './jog.js';
 import { el, icon, setIcon, setText, setAttr, setDisabled, show, store, notice, fixed } from './ui.js';
 
 const GRAB_PX = 40;        // starting this near the mark drags it, elsewhere it jumps there
@@ -28,7 +29,7 @@ export function setupAiming({ link, control, stage, hud, input, settings, host }
   drawSpeed();
 
   // ----------------------------------------------------------- launcher mark
-  const move = el('button', { type: 'button', text: 'Move the mark', onclick: () => begin() });
+  const move = el('button', { type: 'button', text: 'Move the mark', onclick: (e) => { e.currentTarget.blur(); begin(); } });
   const where = el('span', { class: 'dim' });
   const arrow = (key, name, turn) => {
     const svg = icon('arrow');
@@ -36,8 +37,8 @@ export function setupAiming({ link, control, stage, hud, input, settings, host }
     return el('button', { type: 'button', class: `nudge ${name}`, 'aria-label': `Move ${name}`, onclick: () => nudge(key, 1) }, svg);
   };
   const use = el('button', { type: 'button', class: 'primary', text: 'Use this point', onclick: () => save() });
-  const placing = el('div', { class: 'placing', tabindex: '0', 'data-keys': true, role: 'group', 'aria-label': 'Launcher mark. Arrow keys move it, with Shift in larger steps.', hidden: true },
-    el('p', { text: 'Shoot at a wall, then drag the mark on the picture to where the dart hit.' }),
+  const placing = el('div', { class: 'placing', role: 'group', 'aria-label': 'Launcher mark', hidden: true },
+    el('p', { text: 'Shoot at a wall, then drag the mark on the picture to where the dart hit. Arrow keys: one pixel, with Shift ten.' }),
     el('div', { class: 'cross' }, arrow('ArrowUp', 'up', 0), arrow('ArrowLeft', 'left', -90), arrow('ArrowRight', 'right', 90), arrow('ArrowDown', 'down', 180)),
     el('div', { class: 'row' }, use,
       el('button', { type: 'button', text: 'Middle of the sensor', onclick: () => { hud.mark = { x: stage.lens.cx, y: stage.lens.cy }; render(); } }),
@@ -52,8 +53,9 @@ export function setupAiming({ link, control, stage, hud, input, settings, host }
     const [dx, dy] = STEP[key];
     if (hud.mark) put({ x: hud.mark.x + dx * step, y: hud.mark.y + dy * step });
   }
-  placing.addEventListener('keydown', (e) => {
-    if (!STEP[e.key]) return;
+  // Anywhere on the page: while the mark is moved, the arrows do not steer.
+  window.addEventListener('keydown', (e) => {
+    if (!hud.mark || !STEP[e.key] || takesKeys(e.target)) return;
     e.preventDefault();
     nudge(e.key, e.shiftKey ? 10 : 1);
   });
@@ -73,7 +75,6 @@ export function setupAiming({ link, control, stage, hud, input, settings, host }
     };
     setAttr(document.documentElement, 'data-placing', true);
     render();
-    placing.focus({ preventScroll: true });
     placing.scrollIntoView({ block: 'nearest' });
   }
   function leave() {

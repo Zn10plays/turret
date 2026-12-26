@@ -1,6 +1,6 @@
 // What is drawn over the picture: launcher mark, aim reticle, target box, the
-// two scales, and the state in the corner and on the frame. The marks move with every
-// frame of the screen; the rest follows the state.
+// two scales, and the state in the corner and on the frame. The marks move with
+// every frame of the screen; the rest follows the state.
 
 import { $, el, setText, setAttr, show } from './ui.js';
 import { History, Metronome } from './aim.js';
@@ -52,7 +52,6 @@ export class Hud {
     this.yaw = buildScale($('yaw'), false);
     this.pitch = buildScale($('pitch'), true);
     this.seen = null;            // pose of the gimbal in the picture on the screen
-    this.active = false;         // the mouse is captured or a finger is down
     this.last = performance.now();
     trigger.addEventListener('change', () => this.#firing());
     const frame = (now) => { this.#draw(now); requestAnimationFrame(frame); };

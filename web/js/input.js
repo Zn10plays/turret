@@ -94,7 +94,9 @@ export class Input {
     if (!point || !this.stage.camera || !this.stage.inPicture(point)) { this.on.refused('Aim at something in the picture.'); return; }
     this.control.resume();
     this.on.used('track');
-    this.control.request({ type: 'track', camera: this.stage.camera.name, x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10, steer: true }, 'Follow');
+this.control.take();
+    this.link.request({ type: 'track', camera: this.stage.camera.name, x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10, steer: true })
+      .then((r) => { if (!r.ok) this.on.refused(r.error); });
   }
   #pointFor(e) { return this.captured || !e ? this.hud.reticle : this.stage.toSensor(e.clientX, e.clientY); }
 
@@ -144,7 +146,6 @@ export class Input {
     document.addEventListener('pointerlockchange', () => {
       this.captured = document.pointerLockElement === node;
       if (this.captured) { this.everLocked = true; this.on.used('capture'); } else this.#letGo();
-      this.#showCapture();
     });
     // Chrome refuses for a moment after Escape: that is not "cannot".
     document.addEventListener('pointerlockerror', () => { if (!this.everLocked) this.#dragOnly(); });
@@ -178,17 +179,16 @@ export class Input {
     if (this.drag) this.#endDrag();
     this.takeover.reset();
   }
-  #showCapture() { this.hud.active = this.captured || Boolean(this.drag); setAttr(document.documentElement, 'data-captured', this.hud.active); }
 
   // ---------------------------------------------------------------- dragging
-  #startDrag(id, x, y) { this.drag = { id, x, y }; this.#showCapture(); }
+  #startDrag(id, x, y) { this.drag = { id, x, y }; }
   #dragTo(x, y) {
     const { drag } = this;
     this.#hand(x - drag.x, y - drag.y);
     drag.x = x;
     drag.y = y;
   }
-  #endDrag() { this.drag = null; this.#showCapture(); }
+  #endDrag() { this.drag = null; }
 
   #touch() {
     const { node } = this;

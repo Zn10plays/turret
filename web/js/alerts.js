@@ -1,7 +1,7 @@
 // The one line that says what is wrong and offers the way out, and the check
 // of the position before arming. Nothing is shown while all is well.
 
-import { $, el, setText, setAttr, show, report } from './ui.js';
+import { $, capital, el, setText, setAttr, show, report } from './ui.js';
 import { setupHold } from './hold.js';
 
 const SAY_MS = 3500;
@@ -31,14 +31,15 @@ export class Alerts {
 
   // A short answer to something that was just tried.
   say(text) {
-    this.said = text;
+    this.said = capital(text);
     clearTimeout(this.sayTimer);
     this.sayTimer = setTimeout(() => { this.said = ''; this.render(); }, SAY_MS);
     this.render();
   }
   check() { this.checking = true; this.render(); }
 
-  // [kind, text, button, what it does], the most basic problem first.
+  // [kind, text, button, what it does, whether it keeps the gimbal from being
+  // moved], the most basic problem first.
   #problem() {
     const { link, control, stage } = this;
     if (link.phase === 'lost') {
@@ -49,10 +50,10 @@ export class Alerts {
     const { motion: m, vision: v } = link.state;
     if (m.state === 'unavailable') return ['bad', `The motors do not answer${m.fault ? `: ${m.fault}` : ''}. Trying again.`];
     if (m.state === 'on_loan') return ['info', `The motors are lent to ${m.loaned_to || 'another program'} until it ends.`];
-    if (m.state === 'fault') return ['bad', m.fault || 'Stopped by a fault', 'Clear', () => report(link.request({ type: 'disarm' }), 'Clear fault')];
-    if (control.other) return ['info', 'Another browser has control.', 'Take over', () => control.takeOver()];
-    if (m.confirm_position) return ['info', 'The position must be checked before arming.', 'Check', () => this.check()];
-    if (control.yielded) return ['info', 'The PS4 controller is steering.', 'Steer from here', () => { control.resume(); this.render(); }];
+    if (m.state === 'fault') return ['bad', m.fault || 'Stopped by a fault', 'Clear', () => report(link.request({ type: 'disarm' }), 'Clear fault'), true];
+    if (control.other) return ['info', 'Another browser has control.', 'Take over', () => control.takeOver(), true];
+    if (m.confirm_position) return ['info', 'The position must be checked before arming.', 'Check', () => this.check(), true];
+    if (control.yielded) return ['info', 'The PS4 controller is steering.', 'Steer from here', () => { control.resume(); this.render(); }, true];
     if (v.loaned_to) return ['info', `The cameras are lent to ${v.loaned_to} until it ends.`];
     if (!v.enabled) return ['info', 'Cameras are turned off in the configuration.'];
     const c = stage.camera;
@@ -70,11 +71,20 @@ export class Alerts {
     return Boolean(this.link.live && m.confirm_position && m.yaw.online && m.pitch.online);
   }
 
+  // The tracker tells why it refused or gave up a target.
+  #tracker() {
+    const message = this.link.state?.track?.message || '';
+    if (message && this.trackMessage !== undefined && message !== this.trackMessage) this.say(message);
+    this.trackMessage = message;
+  }
+
+  update() { this.#tracker(); this.render(); }
+
   render() {
     const checkable = this.#checkable();
     if (!checkable) this.checking = false;
     const problem = this.checking ? null : this.#problem();
-    const shown = this.said ? ['info', this.said] : problem;
+    const shown = this.said && !problem?.[4] ? ['info', this.said] : problem;
     show($('line'), Boolean(shown));
     if (shown) {
       const [kind, text, button, action] = shown;

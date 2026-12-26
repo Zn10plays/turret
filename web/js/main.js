@@ -60,6 +60,7 @@ on.arm = setupHold($('state'), {
 
 const jog = new Jog(link, {
   onPress: () => {
+    if (hud.mark) return false;
     if (control.yielded) control.resume();
     const why = control.whyNotMove();
     if (why) { alerts.say(why); return false; }
@@ -104,7 +105,7 @@ function render() {
   }
   if (jog.fine) hints.use('slow');
   hints.render({ touch: thumbs, captured: input.captured, armed: control.armed, live: link.live && !control.other, quiet: Boolean(panels.open) || alerts.checking });
-  alerts.render();
+  alerts.update();
 }
 link.addEventListener('state', () => {
   if (link.phase === 'lost') wasLost = true;

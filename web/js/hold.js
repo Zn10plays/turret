@@ -3,7 +3,7 @@
 // returns the reason it cannot be used, or null. Letting go, sliding off, blur,
 // a hidden tab or STOP before the time is up cancels it.
 
-export const HOLD_MS = 1000;
+const HOLD_MS = 1000;
 
 export function setupHold(button, { why, done, refused = () => {}, changed = () => {} }) {
   let timer = 0;
