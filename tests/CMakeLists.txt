@@ -24,6 +24,9 @@ endif()
 turret_test(trigger LIBS turret_trigger)
 turret_test(camera_model LIBS turret_calib)
 turret_test(cameras LIBS turret_vision)
+turret_test(track_image LIBS turret_track)
+turret_test(track_filter LIBS turret_track)
+turret_test(track LIBS turret_track)
 
 # Platform: loans, network, deployment
 turret_test(loan LIBS turret_core)

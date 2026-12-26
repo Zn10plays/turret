@@ -39,7 +39,6 @@ struct TrackConfig {
     double max_speed = 0.5;             // rev/s, faster targets are dropped
     double coast_ms = 250;              // lost: carry on as predicted this long
     double reacquire_ms = 2000;         // then search this long before giving up
-    bool move_roi = false;              // shift the camera's ROI after the target
 };
 
 struct InputConfig {
