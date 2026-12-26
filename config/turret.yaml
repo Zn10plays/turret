@@ -41,7 +41,7 @@ cameras:
   autostart: true
   left_serial: ""             # not fitted yet; empty = any unclaimed camera
   right_serial: "21720592"    # acA2000-165um
-  lens_mm: 0                  # printed on the lens; 0 = unknown. Not used once calibrated
+  lens_mm: 8                  # printed on the lens; 0 = unknown. Not used once calibrated
   sync: auto            # auto / cable / software / free
   default_preset: fast
   presets:
