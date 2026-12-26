@@ -4,13 +4,15 @@ A two-axis turret you aim like in a video game: move the mouse and it follows,
 click to fire a toy launcher, or lock on to a target and let it track. It runs on a
 Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 
-<!-- IMAGE: docs/images/turret-view.png -->
+![The page, locked on to a balloon](docs/images/page-tracking.png)
+
+*The page in demo mode, locked on to a target.*
 
 > [!NOTE]
-> **Being built right now** (December 2026): mouse aiming and the full-screen page,
-> tracking, calibration, the trigger, and `setup_pi.sh`. This page already describes
-> them. Until they are in, the web page still has on-screen sticks, and the PS4
-> triggers do nothing.
+> **Being built right now** (December 2026). The new page is in, but these parts
+> behind it are not yet: **aiming with the mouse** or by touch (use WASD or the arrow
+> keys until then), tracking, calibration, the trigger, and `setup_pi.sh`. To see them
+> all working on simulated data, open the page with `?demo=armed` or `?demo=track`.
 
 | | |
 |---|---|
@@ -161,11 +163,15 @@ After that, pressing **PS** connects it.
 ## Usage
 
 1. Open the page. The frame of the picture shows the state.
-2. Hold **E** to arm. The motors now hold their position.
+2. Hold **E** for a second to arm. The motors now hold their position.
 3. Click on the picture to capture the mouse, and move it to aim. This first click
    doesn't fire.
 4. Hold the left button to fire, or press the right one to lock on to a target.
 5. Press **Space** to stop. It always works.
+
+![The camera panel](docs/images/page-camera.png)
+
+*Camera, Aim, System and Keys open next to the picture, with the keys 1, 2, 3 and ?.*
 
 | | Mouse and keyboard | PS4 | Phone |
 |---|---|---|---|
@@ -176,7 +182,8 @@ After that, pressing **PS** connects it.
 | Fire | left button | L2, further = faster | Fire button |
 | Lock on, let go | right button or T | R2 | Lock button |
 | Back to centre | H | Triangle | |
-| Release the mouse | Esc | | |
+| Zoom | mouse wheel | | |
+| Release the mouse | Esc. Once more is STOP | | |
 | Camera on, off | Camera view | Square | Camera view |
 | Snapshot | Camera view | R1 | Camera view |
 

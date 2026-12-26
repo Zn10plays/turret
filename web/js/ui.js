@@ -1,4 +1,4 @@
-// Small DOM helpers, notices, inline confirmation and themes.
+// Small DOM helpers, notices, inline confirmation and stored settings.
 // Anything that came from the server or the user is set as text, never HTML.
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -47,7 +47,7 @@ export function setAttr(node, name, value) {
     if (node.getAttribute(name) !== s) node.setAttribute(name, s);
   }
 }
-export function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+export function show(node, on) { if (node.hasAttribute('hidden') === on) node.toggleAttribute('hidden', !on); }   // SVG has no .hidden
 export function setDisabled(node, why) {
   const off = Boolean(why);
   if (node.disabled !== off) node.disabled = off;
@@ -73,8 +73,7 @@ export async function report(promise, what) {
   return r.ok;
 }
 
-// Asks inside `slot`, in the page flow. Never an overlay: nothing may cover
-// STOP. Resolves false when STOP is pressed or another question replaces it.
+// Asks inside `slot`, in the panel. Nothing may cover STOP. Resolves false when STOP is pressed or another question replaces it.
 export function confirmIn(slot, { lines, yes, no = 'Cancel' }) {
   return new Promise((resolve) => {
     slot.dispatchEvent(new Event('replaced'));
@@ -98,7 +97,6 @@ export function confirmIn(slot, { lines, yes, no = 'Cancel' }) {
 }
 
 // ------------------------------------------------------------------ format
-export const deg = (rev) => `${fixed(rev * 360, 1)}°`;
 export function fixed(v, digits) {
   if (!Number.isFinite(v)) return '-';
   const s = v.toFixed(digits);
@@ -110,26 +108,10 @@ export function bytes(n) {
 }
 export const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
-// ------------------------------------------------------------------ themes
-const THEMES = { dark: 'Dark', red: 'Night red', light: 'Daylight' };
-const BAR = { dark: '#0f1114', red: '#000000', light: '#f3f4f2' };
-
-export function setupTheme(button) {
-  const names = Object.keys(THEMES);
-  let current = 'dark';
-  try { current = localStorage.getItem('turret-theme') || 'dark'; } catch { /* storage blocked */ }
-  if (!THEMES[current]) current = 'dark';
-  const apply = () => {
-    document.documentElement.dataset.theme = current;
-    document.querySelector('meta[name=theme-color]').content = BAR[current];
-    button.replaceChildren(icon('theme'), THEMES[current]);
-    const next = names[(names.indexOf(current) + 1) % names.length];
-    button.setAttribute('aria-label', `Theme: ${THEMES[current]}. Change to ${THEMES[next]}`);
-  };
-  button.addEventListener('click', () => {
-    current = names[(names.indexOf(current) + 1) % names.length];
-    try { localStorage.setItem('turret-theme', current); } catch { /* storage blocked */ }
-    apply();
-  });
-  apply();
+// ----------------------------------------------------------------- storage
+export function stored(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(`turret-${key}`)) ?? fallback; } catch { return fallback; }
+}
+export function store(key, value) {
+  try { localStorage.setItem(`turret-${key}`, JSON.stringify(value)); } catch { /* storage blocked */ }
 }

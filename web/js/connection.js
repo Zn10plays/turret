@@ -34,13 +34,18 @@ export class Link extends EventTarget {
     this.nextId = 1;
     this.retryMs = 500;
     this.retryTimer = 0;
+    this.ping = { id: 0, at: 0 };
+    this.rtt = 20;             // message there and answer back, ms, smoothed
   }
 
   get live() { return this.phase === 'live'; }
 
   start() {
     this.#open();
-    setInterval(() => this.send({ type: 'ping' }), PING_MS);
+    setInterval(() => {
+      this.ping = { id: this.nextId++, at: performance.now() };
+      this.send({ type: 'ping', id: this.ping.id });
+    }, PING_MS);
     setInterval(() => this.#check(), 200);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) return;
@@ -132,6 +137,7 @@ export class Link extends EventTarget {
       this.phase = 'live';
       this.#changed();
     } else if (m.type === 'result') {
+      if (m.id === this.ping.id) this.rtt += 0.3 * (Math.min(500, performance.now() - this.ping.at) - this.rtt);
       this.#settle(m.id, m);
     } else if (m.type === 'log') {
       this.dispatchEvent(new CustomEvent('log', { detail: m.entries || [] }));

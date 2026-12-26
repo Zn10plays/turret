@@ -1,106 +1,127 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-link="connecting">
+<html lang="en" data-state="offline">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0f1114">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b0d0f">
 <title>Turret</title>
 <link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="css/theme.css">
-<link rel="stylesheet" href="css/layout.css">
+<link rel="stylesheet" href="css/hud.css">
 <link rel="stylesheet" href="css/panels.css">
 <script type="module" src="js/main.js"></script>
 </head>
-<body data-tab="drive">
+<body>
 
 <svg width="0" height="0" class="sprite" aria-hidden="true">
-  <symbol id="i-safe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
-  <symbol id="i-armed" viewBox="0 0 16 16"><path d="M8 1l7 7-7 7-7-7z" fill="currentColor"/></symbol>
-  <symbol id="i-fault" viewBox="0 0 16 16"><path d="M8 1.5L15.2 14.5H.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 6v4M8 11.4v1.4" stroke="currentColor" stroke-width="1.8"/></symbol>
-  <symbol id="i-unavailable" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="2.4"/></symbol>
-  <symbol id="i-on_loan" viewBox="0 0 16 16"><path d="M1 5h11M9 2l3 3-3 3M15 11H4M7 8l-3 3 3 3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
-  <symbol id="i-unknown" viewBox="0 0 16 16"><path d="M5 5.5C5 2 11 2 11 5.5 11 8 8 7.8 8 10M8 12v2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
-  <symbol id="i-theme" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></symbol>
   <symbol id="i-ok" viewBox="0 0 16 16"><path d="M2.5 8.5l3.5 3.5 7.5-8" fill="none" stroke="currentColor" stroke-width="2.2"/></symbol>
   <symbol id="i-off" viewBox="0 0 16 16"><path d="M3 8h10" stroke="currentColor" stroke-width="2.2"/></symbol>
+  <symbol id="i-fault" viewBox="0 0 16 16"><path d="M8 1.5L15.2 14.5H.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 6v4M8 11.4v1.4" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-unknown" viewBox="0 0 16 16"><path d="M5 5.5C5 2 11 2 11 5.5 11 8 8 7.8 8 10M8 12v2" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-save" viewBox="0 0 16 16"><path d="M8 2v8M4.5 7L8 10.5 11.5 7M3 13.5h10" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M3.5 10.5L8 5.5l4.5 5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 16 16"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-home" viewBox="0 0 16 16"><path d="M2 8l6-5.5L14 8M4 7v6.5h8V7" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><path d="M2 5.5V2h3.5M10.5 2H14v3.5M14 10.5V14h-3.5M5.5 14H2v-3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8" cy="8" r="2" fill="currentColor"/></symbol>
 </svg>
 
-<header id="top">
-  <div class="ident">
-    <h1 id="service">Turret</h1>
-    <span id="demo-badge" class="badge" hidden>Demo</span>
-    <span id="link" class="linkstate" role="status"><svg class="icon"><use href="#i-off"></use></svg><span>Connecting</span></span>
-    <button id="theme" type="button" class="quiet"></button>
-  </div>
-  <div class="motion">
-    <span id="motion-chip" class="chip" data-state="unknown"><svg class="icon"><use href="#i-unknown"></use></svg><strong>Unknown</strong></span>
-    <span id="motion-why"></span>
-    <span id="driver"></span>
-  </div>
-</header>
+<main id="stage" tabindex="-1" aria-label="Live picture. Click to steer with the mouse."><div id="picture"></div></main>
 
-<div id="dock">
-  <button id="stop" type="button" aria-describedby="stop-note"><strong>STOP</strong><small id="stop-note">Space or Esc</small></button>
-  <nav id="tabs" aria-label="Sections">
-    <button type="button" data-tab="drive">Drive</button>
-    <button type="button" data-tab="cameras">Cameras</button>
-    <button type="button" data-tab="system">System</button>
-  </nav>
+<div id="marks" aria-hidden="true" hidden>
+  <div id="box" hidden><i></i><i></i><i></i><i></i><span></span></div>
+  <svg id="launcher" viewBox="-40 -40 80 80">
+    <g class="kick">
+      <circle class="ring" r="30" pathLength="100"/>
+      <path class="under" d="M-13 0h8M5 0h8M0 -13v8M0 5v8"/><circle class="under" r="1.5"/>
+      <path class="over" d="M-13 0h8M5 0h8M0 -13v8M0 5v8"/><circle class="dot" r="1.5"/>
+    </g>
+  </svg>
+  <svg id="reticle" viewBox="-40 -40 80 80" hidden>
+    <path class="under" d="M-20.2 -7.4A21.5 21.5 0 0 1 -7.4 -20.2M7.4 -20.2A21.5 21.5 0 0 1 20.2 -7.4M20.2 7.4A21.5 21.5 0 0 1 7.4 20.2M-7.4 20.2A21.5 21.5 0 0 1 -20.2 7.4"/>
+    <path class="over" d="M-20.2 -7.4A21.5 21.5 0 0 1 -7.4 -20.2M7.4 -20.2A21.5 21.5 0 0 1 20.2 -7.4M20.2 7.4A21.5 21.5 0 0 1 7.4 20.2M-7.4 20.2A21.5 21.5 0 0 1 -20.2 7.4"/>
+  </svg>
+  <svg id="edge" viewBox="-40 -40 80 80" hidden><path class="under" d="M-6 -14L8 0L-6 14"/><path class="over" d="M-6 -14L8 0L-6 14"/></svg>
 </div>
 
-<main id="main">
-  <div id="lost" role="alert" hidden></div>
+<div id="hud">
+  <div id="yaw" class="scale" hidden></div>
+  <div id="pitch" class="scale" hidden></div>
+  <div id="line" role="status" hidden><span id="line-text"></span><button id="line-action" type="button" class="primary"></button></div>
+  <div id="zoom" hidden></div>
+  <div id="low">
+    <div id="notices" role="status" aria-live="polite"></div>
+    <div id="hints" hidden></div>
+  </div>
+  <div id="thumbs-left">
+    <button id="home" type="button" aria-label="Home"><svg class="icon"><use href="#i-home"></use></svg></button>
+    <button id="slow" type="button" aria-pressed="false">Slow</button>
+  </div>
+  <div id="thumbs-right">
+    <button id="lock" type="button" aria-pressed="false" aria-label="Follow what is under the reticle"><svg class="icon"><use href="#i-lock"></use></svg></button>
+    <button id="fire" type="button">Fire</button>
+  </div>
+</div>
 
-  <section id="live" aria-label="Live video"></section>
+<div id="frame" aria-hidden="true"></div>
 
-  <section id="drive" aria-label="Drive">
-    <div class="readouts frozen" id="readouts"></div>
-    <div class="control" id="control">
-      <span id="control-text"></span>
-      <button id="control-btn" type="button">Take control</button>
-      <div class="slot" id="control-confirm"></div>
-      <div class="slot confirm" id="position-check" role="group" aria-label="Check the position" hidden>
-        <p><strong>Check the position before arming.</strong> <span id="position-why"></span></p>
-        <p>Do the axes really point at <strong id="position-seen"></strong>? If not, the travel limits are in the wrong place. Turn yaw to its centre by hand, then switch motor power off and on.</p>
-        <div class="row"><button id="position-ok" type="button">Yes, the position is right</button></div>
-      </div>
-    </div>
-    <div class="armrow">
-      <button id="arm" type="button" class="hold"><span class="fill"></span><span class="label">Hold to arm</span></button>
-      <button id="home" type="button">Home</button>
-      <button id="clear-fault" type="button" hidden>Clear fault</button>
-      <button id="fine" type="button" role="switch" aria-checked="false">Fine <b>off</b></button>
-    </div>
-    <p id="block" role="status"></p>
-    <div class="sticks" id="sticks"></div>
-    <div class="more">
-      <div class="goto panel">
-        <h2>Position</h2>
-        <div class="goto-grid">
-          <div id="pad" class="pad frozen" role="img" aria-label="Position within the travel limits"></div>
-          <form id="goto-form" autocomplete="off">
-            <label>Yaw, degrees<input id="goto-yaw" type="number" step="0.1" inputmode="text"></label>
-            <label>Pitch, degrees<input id="goto-pitch" type="number" step="0.1" inputmode="text"></label>
-            <button id="goto-btn" type="submit">Go to</button>
-            <button id="goto-clear" type="button" class="quiet">Clear</button>
-          </form>
-        </div>
-        <p class="hint" id="goto-hint">Click the square to choose a position, then press Go to.</p>
-      </div>
-      <div class="panel">
-        <h2>Axes</h2>
-        <table id="axes" class="frozen"></table>
-      </div>
-      <p class="hint keys">Keyboard: arrows or WASD drive, F switches fine mode, Space or Esc stops.</p>
-    </div>
+<div id="corner">
+  <button id="state" type="button" class="hold"><span class="fill"></span><strong id="state-word" role="status">Connecting</strong><span class="how"><kbd id="state-key">E</kbd><span id="state-hint"></span></span></button>
+  <button id="menu-button" type="button" aria-label="Menu" aria-expanded="false" aria-controls="menu"><svg class="icon"><use href="#i-menu"></use></svg></button>
+  <nav id="menu" aria-label="Views">
+    <button type="button" data-panel="camera"><kbd>1</kbd>Camera</button>
+    <button type="button" data-panel="aim"><kbd>2</kbd>Aim</button>
+    <button type="button" data-panel="system"><kbd>3</kbd>System</button>
+    <button type="button" data-panel="help"><kbd>?</kbd>Keys</button>
+    <span id="badge" hidden></span>
+  </nav>
+</div>
+<button id="stop" type="button" aria-describedby="stop-note"><strong>STOP</strong><small id="stop-note">Space</small></button>
+
+<aside id="panel" hidden>
+  <button id="panel-close" type="button" class="quiet" aria-label="Close"><svg class="icon"><use href="#i-close"></use></svg></button>
+  <section id="panel-camera" aria-label="Camera" hidden><h2>Camera</h2></section>
+  <section id="panel-aim" aria-label="Aim and calibration" hidden><h2>Aim</h2></section>
+  <section id="panel-system" aria-label="System" hidden><h2>System</h2></section>
+  <section id="panel-help" aria-label="Keys" hidden><h2>Keys</h2>
+    <dl class="keys">
+      <dt><kbd>Click</kbd></dt><dd>Steer with the mouse</dd>
+      <dt><kbd>Left button</kbd></dt><dd>Fire</dd>
+      <dt><kbd>Right button</kbd> <kbd>T</kbd></dt><dd>Follow what is under the reticle, or drop it</dd>
+      <dt><kbd>Wheel</kbd></dt><dd>Zoom</dd>
+      <dt><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dt><dd>Steer, also with the arrows</dd>
+      <dt><kbd>Shift</kbd></dt><dd>Slow and precise</dd>
+      <dt><kbd>H</kbd></dt><dd>Home</dd>
+      <dt><kbd>E</kbd> hold</dt><dd>Arm</dd>
+      <dt><kbd>Space</kbd></dt><dd>STOP: motors and trigger off</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Free the mouse; if it is free, STOP</dd>
+      <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Camera, aim, system</dd>
+    </dl>
+    <p class="dim">Without a mouse: drag the picture to aim, and use the buttons for firing and following. Keep the thumb on Fire and move it to aim while firing.</p>
   </section>
+</aside>
 
-  <section id="cameras" aria-label="Camera settings"></section>
-  <section id="system" aria-label="System"></section>
-</main>
+<div id="check" role="dialog" aria-labelledby="check-title" hidden>
+  <h2 id="check-title">Does the turret point here?</h2>
+  <p id="check-why"></p>
+  <div class="dials">
+    <figure>
+      <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><path class="tick" d="M32 4v6"/><g id="dial-yaw"><path d="M32 38V10M27 16l5-6 5 6"/></g></svg>
+      <figcaption>Yaw, from above<strong id="check-yaw"></strong></figcaption>
+    </figure>
+    <figure>
+      <svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="28"/><path class="tick" d="M60 32h-6"/><g id="dial-pitch"><path d="M32 38V10M27 16l5-6 5 6"/></g></svg>
+      <figcaption>Pitch, from the side<strong id="check-pitch"></strong></figcaption>
+    </figure>
+  </div>
+  <p>Look at the turret itself. If it points elsewhere, the travel limits are in the wrong place: do not confirm. Turn it to its centre by hand, then switch motor power off and on.</p>
+  <div class="row">
+    <button id="check-ok" type="button" class="hold"><span class="fill"></span><span>Hold: yes, it points there</span></button>
+    <button id="check-later" type="button" class="quiet">Not now</button>
+  </div>
+</div>
 
-<div id="notices" role="status" aria-live="polite"></div>
 <noscript>This page needs JavaScript.</noscript>
 </body>
 </html>
