@@ -8,7 +8,8 @@
 //   gimbal.Initialize();             // find motors
 //   gimbal.Arm();                    // motors start holding position
 //   loop at a steady rate:
-//       gimbal.SetVelocity(yaw, pitch);   // rev/s, or SetTarget()/Home()
+//       gimbal.SetVelocity(yaw, pitch);   // rev/s, or SetTarget()/Home(),
+//                                         // NudgeAim(), SetAim()
 //       gimbal.Update();                  // talks to the motors
 //   gimbal.Disarm();
 //
@@ -21,16 +22,20 @@
 // Positions are absolute (0 = moteus zero), so limits do not move when the
 // service restarts.
 //
-// Per axis, the gimbal is always in one of three control modes:
+// Per axis, the gimbal is always in one of four control modes:
 //   Hold      position held at a latched point (stick released)
 //   Velocity  moteus velocity mode, ramped by accel_limit (stick moving)
 //   Goto      moteus position mode toward a target (Home / SetTarget)
-// Velocity commands always win over an unfinished Goto, and Brake() cancels it.
+//   Aim       the same toward a target that moves (NudgeAim / SetAim), at up
+//             to max_speed
+// Velocity commands always win over an unfinished Goto or Aim, and Brake()
+// cancels both.
 //
 // Safety, regardless of who is commanding:
 //   * velocity is capped to max_speed and slowed near the travel limits so
 //     the axis can always stop before min_rev/max_rev (soft limits);
-//   * targets are clamped to the travel limits;
+//   * targets are clamped to the travel limits. An aim point also keeps the
+//     soft limit margin, and slows down before it like the axis does;
 //   * measured position past a limit + trip_margin, a moteus fault, or lost
 //     CAN replies -> both motors stopped and the gimbal disarmed (a "trip");
 //   * the axis not where moteus is steering it (blocked), or much too fast,
@@ -76,13 +81,15 @@ struct GimbalConfig {
     double trip_margin_rev = 0.03;
     double soft_limit_margin_rev = 0.01;
     double max_slip_rev = 0.1;       // measured vs. intended position, trips beyond
-    double aim_max_lead_rev = 0.08;  // how far a mouse may pull the aim point ahead
+    // How far a mouse may pull the aim point ahead of where the axis is being
+    // steered to. An axis that can't stop within this may go as far as it needs.
+    double aim_max_lead_rev = 0.08;
     double hold_entry_speed = 0.02;  // rev/s, below this a stopped axis latches Hold
     double watchdog_timeout_s = 0.1;
     double control_rate_hz = 200.0;
 };
 
-enum class ControlMode { Hold, Velocity, Goto };
+enum class ControlMode { Hold, Velocity, Goto, Aim };
 const char* ToString(ControlMode mode);
 
 struct AxisState {
@@ -97,7 +104,13 @@ struct AxisState {
 
     ControlMode control = ControlMode::Hold;
     double command_velocity = 0.0;  // what was sent after caps / soft limits
-    double target = 0.0;            // Hold point or Goto target
+    double target = 0.0;            // Hold point, Goto target or aim point
+};
+
+// Why the readings of an axis can no longer be trusted; empty if they can.
+struct PositionLost {
+    std::string yaw, pitch;
+    bool empty() const { return yaw.empty() && pitch.empty(); }
 };
 
 class Gimbal {
@@ -124,7 +137,15 @@ public:
     // Absolute position, gimbal frame, clamped to the travel limits.
     void SetTarget(double yaw_rev, double pitch_rev);
     void Home() { SetTarget(0.0, 0.0); }
-    // Drop any velocity or unfinished Goto: decelerate, then hold.
+    // Move the aim point by this much, like a mouse. Starts from the present
+    // target, or from where the axis would come to rest if it is moving. An
+    // axis with a difference of 0 carries on with what it does.
+    void NudgeAim(double dyaw_rev, double dpitch_rev);
+    // Point at a target that is at (yaw, pitch) and moves at (yaw_vel,
+    // pitch_vel). To be renewed before every Update(): without, both axes
+    // decelerate and hold. Both are ignored while disarmed.
+    void SetAim(double yaw_rev, double pitch_rev, double yaw_vel, double pitch_vel);
+    // Drop any velocity or unfinished Goto / Aim: decelerate, then hold.
     void Brake();
 
     // One control cycle: send commands (or stop frames when disarmed), read
@@ -133,8 +154,8 @@ public:
     // one period of control_rate_hz.
     void Update(double dt_s = 0.0);
 
-    // Why the position readings can no longer be trusted, once; else empty.
-    std::string TakePositionLost();
+    // Why position readings can no longer be trusted, once; else empty.
+    PositionLost TakePositionLost();
 
     const AxisState& yaw() const { return yaw_.state; }
     const AxisState& pitch() const { return pitch_.state; }
@@ -147,9 +168,20 @@ public:
     const std::string& fault_message() const { return fault_message_; }
 
 private:
+    // The last command, gimbal frame. position NaN: velocity only.
+    struct Sent { double position = 0, velocity = 0, velocity_limit = 0; };
+
     struct Axis {
         AxisConfig config;
         double requested_velocity = 0.0;
+        // Asked for since the last Update().
+        double nudge = 0.0;
+        bool aim_renewed = false;
+        double aim_position = 0.0, aim_velocity = 0.0;
+
+        bool aim_streamed = false;     // Aim comes from SetAim(), not NudgeAim()
+        double aim_speed_limit = 0.0;
+        Sent sent;
         int missed_replies = 0;
         AxisState state;
         double last_position = 0.0;    // from the last reply
@@ -157,17 +189,21 @@ private:
         // Where moteus is steering to right now ("control position"): it ramps
         // along whether or not the axis follows.
         double model_position = 0.0, model_velocity = 0.0;
+        double model_at_reply = 0.0;   // model_position at the last reply
         int replies_since_arm = 0;
         int overspeed_replies = 0;
     };
 
     void StepAxis(Axis& axis);
+    void ApplyNudge(Axis& axis, double nudge);
+    void LimitAim(Axis& axis);
     double SoftLimit(const Axis& axis, double velocity) const;
-    MotorCommand MakeCommand(const Axis& axis) const;
+    double RunOnSpeed(const Axis& axis, double room) const;
+    MotorCommand MakeCommand(Axis& axis) const;
     void Cycle(const std::vector<MotorCommand>& commands);
     void CycleStop();
     void AdvanceModel(Axis& axis, double dt) const;
-    void CheckReading(Axis& axis);
+    void CheckReading(Axis& axis, std::string* lost);
     void CheckSafety(Axis& axis);
     void Trip(const std::string& why);
     void EnterHold(Axis& axis);
@@ -179,7 +215,7 @@ private:
     bool armed_ = false;
     bool tripped_ = false;  // stop frames still to be sent for this trip
     std::string fault_message_;
-    std::string position_lost_;
+    PositionLost position_lost_;
     std::vector<MotorReply> replies_;
 };
 

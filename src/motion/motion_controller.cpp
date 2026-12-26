@@ -41,7 +41,17 @@ AxisStatus ToStatus(const AxisState& s, const AxisConfig& c) {
 }
 
 AxisPair Position(const Gimbal& g) { return {g.yaw().position, g.pitch().position}; }
+void AddPose(PoseHistory* poses, PoseHistory::Clock::time_point t, const Gimbal& g) {
+    const AxisState &y = g.yaw(), &p = g.pitch();
+    if (!poses || !std::isfinite(y.position + p.position + y.velocity + p.velocity)) return;
+    poses->Add(t, {y.position, p.position, y.velocity, p.velocity});
+}
 bool Online(const Gimbal& g) { return g.yaw().online && g.pitch().online; }
+
+bool SameTrigger(const TriggerStatus& a, const TriggerStatus& b) {
+    return a.value == b.value && a.duty == b.duty && a.source == b.source &&
+           a.available == b.available && a.error == b.error;
+}
 
 std::vector<SourceId> Ids(const std::vector<ControlSource*>& sources) {
     std::vector<SourceId> ids;
@@ -60,11 +70,12 @@ MotionController::MotionController(const MotionConfig& config, BusFactory open_b
                                    std::vector<ControlSource*> sources, MotionOutputs outputs)
     : config_(config), open_bus_(std::move(open_bus)), store_(state), commands_(commands),
       sources_(std::move(sources)), outputs_(outputs), arbiter_(Ids(sources_), config.lost_source_disarm_s),
-      inputs_(sources_.size()), guard_(config.position_file, config.check_position) {
+      inputs_(sources_.size()), guard_(config.position_file, config.check_position, config.gimbal.yaw, config.gimbal.pitch) {
     status_.simulated = config_.driver == "sim";
     status_.fault = "starting";
     status_.yaw = ToStatus({}, config_.gimbal.yaw);
     status_.pitch = ToStatus({}, config_.gimbal.pitch);
+    if (outputs_.trigger) status_.trigger = outputs_.trigger->status();
     store_.SetMotion(status_);
 }
 
@@ -158,6 +169,7 @@ void MotionController::CountCycle(Clock::time_point start, Clock::time_point end
 
 bool MotionController::Step(Clock::time_point now) {
     last_step_ = now;
+    step_began_ = Clock::now();
     stepped_ = true;
     bool timed = !ServeLoans(now);
     try {
@@ -173,6 +185,7 @@ bool MotionController::Step(Clock::time_point now) {
         GoUnavailable("unknown error");
         timed = false;
     }
+    if (!gimbal_) SetTrigger(0, SourceId::None);  // the output wants to hear of us every cycle
     Publish(now, false);
     return timed;
 }
@@ -188,6 +201,9 @@ void MotionController::Control(Clock::time_point now) {
     for (size_t i = 0; i < sources_.size(); ++i) inputs_[i] = sources_[i]->Read(now);
     const bool was_armed = gimbal_ && gimbal_->armed();
     const Arbiter::Decision d = arbiter_.Step(now, inputs_, commands, was_armed);
+    if (d.tracker_overridden) {
+        for (ControlSource* s : sources_) if (s->id() == SourceId::Tracker) s->Overridden();
+    }
 
     if (!gimbal_) return;  // Unavailable / OnLoan: commands are gone, on purpose
 
@@ -236,15 +252,29 @@ void MotionController::Control(Clock::time_point now) {
                 break;  // handled above
         }
     }
-    gimbal_->SetVelocity(d.yaw_vel, d.pitch_vel);
+    // For an aim point the velocity is 0: it ends whatever a stick asked for.
+    const bool stick = d.kind == SourceInput::Kind::Velocity;
+    gimbal_->SetVelocity(stick ? d.yaw_vel : 0, stick ? d.pitch_vel : 0);
+    if (d.kind == SourceInput::Kind::Nudge) gimbal_->NudgeAim(d.yaw, d.pitch);
+    if (d.kind == SourceInput::Kind::Aim) gimbal_->SetAim(d.yaw, d.pitch, d.yaw_vel, d.pitch_vel);
 
     const bool armed = gimbal_->armed();
     status_.active_source = armed ? d.active : SourceId::None;
     const bool first = last_update_ == Clock::time_point{};
+    const auto began = Clock::now();
     gimbal_->Update(first ? 0.0 : std::chrono::duration<double>(now - last_update_).count());
+    const auto took = Clock::now() - began;
     last_update_ = now;
-    if (const std::string lost = gimbal_->TakePositionLost(); !lost.empty()) guard_.Lost(lost);
-    if (Online(*gimbal_)) guard_.Track(now, armed, Position(*gimbal_));
+    SetTrigger(gimbal_->armed() ? d.trigger : 0, d.trigger_source);
+
+    const PositionLost lost = gimbal_->TakePositionLost();
+    guard_.Lost(lost);
+    if (outputs_.poses && !lost.empty()) outputs_.poses->Clear();
+    if (Online(*gimbal_)) {
+        guard_.Track(now, armed, Position(*gimbal_));
+        // The motors measured somewhere between question and answer.
+        AddPose(outputs_.poses, now + (began - step_began_) + took / 2, *gimbal_);
+    }
 
     if (armed && !gimbal_->armed()) {
         status_.state = MotionState::Fault;
@@ -258,13 +288,26 @@ void MotionController::Control(Clock::time_point now) {
     }
     if (armed && status_.active_source != previous) {
         if (status_.active_source == SourceId::None) {
-            LOG_WARN("motion") << ToString(previous) << " lost: holding, disarm in "
-                               << config_.lost_source_disarm_s << " s";
+            LOG_WARN("motion") << (previous == SourceId::Tracker ? "nobody there to watch the tracker"
+                                                                 : std::string(ToString(previous)) + " lost")
+                               << ": holding, disarm in " << config_.lost_source_disarm_s << " s";
         } else if (previous != SourceId::None) {
             LOG_INFO("motion") << ToString(status_.active_source) << " took over from "
                                << ToString(previous);
         }
     }
+}
+
+void MotionController::SetTrigger(double value, SourceId source) {
+    if (!(value > 0)) { value = 0; source = SourceId::None; }
+    if (outputs_.trigger) {
+        outputs_.trigger->Set(value);
+        status_.trigger = outputs_.trigger->status();
+    }
+    if (value > 0 && trigger_ == 0) LOG_INFO("motion") << "trigger pressed by " << ToString(source);
+    if (value == 0 && trigger_ > 0) LOG_INFO("motion") << "trigger released";
+    trigger_ = value;
+    status_.trigger.source = source;
 }
 
 void MotionController::ConfirmPosition(const MotionCommand& c) {
@@ -310,6 +353,8 @@ void MotionController::TryOpen(Clock::time_point now) {
 }
 
 void MotionController::CloseBus() {
+    SetTrigger(0, SourceId::None);  // first: the rest may take a moment
+    if (outputs_.poses) outputs_.poses->Clear();
     if (gimbal_) {
         gimbal_->Disarm();
         try {
@@ -321,7 +366,7 @@ void MotionController::CloseBus() {
         } catch (...) {
             // Bus gone: the moteus watchdog stops the motors.
         }
-        if (const std::string lost = gimbal_->TakePositionLost(); !lost.empty()) guard_.Lost(lost);
+        guard_.Lost(gimbal_->TakePositionLost());
         if (Online(*gimbal_)) {
             const bool at_rest = std::abs(gimbal_->yaw().velocity) < 0.01 &&
                                  std::abs(gimbal_->pitch().velocity) < 0.01;
@@ -440,6 +485,7 @@ void MotionController::Publish(Clock::time_point now, bool force) {
     const bool changed = status_.state != published_.state || status_.fault != published_.fault ||
                          status_.active_source != published_.active_source ||
                          status_.loaned_to != published_.loaned_to ||
+                         !SameTrigger(status_.trigger, published_.trigger) ||
                          guard_.reason() != published_.confirm_position;
     if (!force && !changed && now < next_publish_) return;
     if (gimbal_) {

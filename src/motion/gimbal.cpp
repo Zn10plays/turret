@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <thread>
+#include <utility>
 
 #include "turret/core/log.h"
 
@@ -16,8 +17,11 @@ namespace turret {
 namespace {
 // Lost replies tolerated before tripping (cycles; 20 @ 200 Hz = 100 ms).
 constexpr int kMaxMissedReplies = 20;
-// Goto counts as finished within this distance, rev.
+// Goto and Aim count as finished within this distance, rev.
 constexpr double kGotoTolerance = 0.002;
+// An aiming axis may always creep, or it would stop short of an aim point close
+// to a limit. It still ends at the aim point.
+constexpr double kAimCreep = 0.005;
 // Soft-limit braking assumes only this fraction of accel_limit is available,
 // leaving headroom for loop latency.
 constexpr double kBrakeAccelFraction = 0.8;
@@ -28,8 +32,8 @@ constexpr double kBrakeLatencyCycles = 2.0;
 // that the controller restarted.
 constexpr int kArmingReplies = 5;
 // A reading may differ this much from the previous one plus what the axis can
-// travel. Well below 1/8 rev, the smallest step the yaw position can be off by
-// after its controller restarts.
+// travel, but never by more than half the smallest step the position can be off
+// by after the controller restarts (1/gear_ratio).
 constexpr double kMaxJumpRev = 0.06;
 // Measured speed that trips, if it lasts: noise and small overshoots do not.
 constexpr double kOverspeedFactor = 1.5, kOverspeedOffset = 0.2;
@@ -45,6 +49,7 @@ const char* ToString(ControlMode mode) {
         case ControlMode::Hold: return "hold";
         case ControlMode::Velocity: return "vel";
         case ControlMode::Goto: return "goto";
+        case ControlMode::Aim: return "aim";
     }
     return "?";
 }
@@ -147,9 +152,12 @@ void Gimbal::Arm() {
     }
     for (Axis* a : {&yaw_, &pitch_}) {
         a->requested_velocity = 0.0;
+        a->nudge = 0.0;
+        a->aim_renewed = false;
         EnterHold(*a);  // start from where we are: no jump on arm
-        a->model_position = a->state.position;
+        a->model_position = a->model_at_reply = a->state.position;
         a->model_velocity = 0.0;
+        a->sent = {a->state.target, 0.0, a->config.max_speed};
         a->replies_since_arm = 0;
         a->overspeed_replies = 0;
     }
@@ -190,15 +198,45 @@ void Gimbal::SetTarget(double yaw_rev, double pitch_rev) {
     if (!std::isfinite(yaw_rev) || !std::isfinite(pitch_rev)) return;
     yaw_.state.target = std::clamp(yaw_rev, yaw_.config.min_rev, yaw_.config.max_rev);
     pitch_.state.target = std::clamp(pitch_rev, pitch_.config.min_rev, pitch_.config.max_rev);
-    yaw_.state.control = ControlMode::Goto;
-    pitch_.state.control = ControlMode::Goto;
+    for (Axis* a : {&yaw_, &pitch_}) {
+        a->state.control = ControlMode::Goto;
+        a->nudge = 0.0;
+        a->aim_renewed = false;
+    }
+}
+
+void Gimbal::NudgeAim(double dyaw_rev, double dpitch_rev) {
+    if (!armed_ || !std::isfinite(dyaw_rev) || !std::isfinite(dpitch_rev)) return;
+    yaw_.nudge += dyaw_rev;
+    pitch_.nudge += dpitch_rev;
+    for (Axis* a : {&yaw_, &pitch_}) {
+        if (a->nudge != 0.0) a->requested_velocity = 0.0;
+    }
+}
+
+void Gimbal::SetAim(double yaw_rev, double pitch_rev, double yaw_vel, double pitch_vel) {
+    if (!armed_ || !std::isfinite(yaw_rev) || !std::isfinite(pitch_rev)) return;
+    yaw_.aim_position = yaw_rev;
+    pitch_.aim_position = pitch_rev;
+    yaw_.aim_velocity = std::isfinite(yaw_vel) ? yaw_vel : 0.0;
+    pitch_.aim_velocity = std::isfinite(pitch_vel) ? pitch_vel : 0.0;
+    for (Axis* a : {&yaw_, &pitch_}) {
+        a->requested_velocity = 0.0;
+        a->nudge = 0.0;
+        a->aim_renewed = true;
+    }
 }
 
 void Gimbal::Brake() {
     for (Axis* a : {&yaw_, &pitch_}) {
         a->requested_velocity = 0.0;
+        a->nudge = 0.0;
+        a->aim_renewed = false;
         // Velocity mode at zero decelerates, then latches Hold by itself.
-        if (a->state.control == ControlMode::Goto) a->state.control = ControlMode::Velocity;
+        if (a->state.control == ControlMode::Goto || a->state.control == ControlMode::Aim) {
+            a->state.control = ControlMode::Velocity;
+            a->state.command_velocity = 0.0;
+        }
     }
 }
 
@@ -217,13 +255,19 @@ void Gimbal::EnterHold(Axis& axis) {
 // reaching the travel limit it is heading toward: v_max = sqrt(2 * a * d).
 double Gimbal::SoftLimit(const Axis& axis, double v) const {
     const AxisConfig& c = axis.config;
+    // An aiming axis catches up with its aim point, so the velocity sent along
+    // is not the speed it was told to have; the model is.
+    const bool aim = axis.state.control == ControlMode::Aim;
+    const double now = axis.state.velocity;
+    const double told = aim ? axis.model_velocity : axis.state.command_velocity;
     // While replies are missing the axis keeps moving: assume it did as told,
     // or it could be well past the braking point before the trip.
-    const double pos = axis.state.position +
-                       axis.state.command_velocity * axis.missed_replies / config_.control_rate_hz;
+    const double unseen = axis.missed_replies == 0 ? 0.0
+                          : aim ? axis.model_position - axis.model_at_reply
+                                : told * axis.missed_replies / config_.control_rate_hz;
+    const double pos = axis.state.position + unseen;
     const double a = c.accel_limit * kBrakeAccelFraction;
     const double latency = kBrakeLatencyCycles / config_.control_rate_hz;
-    const double now = axis.state.velocity, told = axis.state.command_velocity;
 
     if (v > 0.0) {
         const double d = c.max_rev - config_.soft_limit_margin_rev - pos -
@@ -237,22 +281,102 @@ double Gimbal::SoftLimit(const Axis& axis, double v) const {
     return v;
 }
 
+// The mouse moved. The aim point may run ahead of where moteus is steering the
+// axis by aim_max_lead_rev, so that it stops soon after the mouse, but never has
+// to be closer than the axis can stop. Measured against the model, not the axis:
+// a blocked axis must still get far enough behind to trip.
+void Gimbal::ApplyNudge(Axis& axis, double nudge) {
+    const AxisConfig& c = axis.config;
+    AxisState& s = axis.state;
+    const double at = axis.model_position, v = axis.model_velocity;
+    const double rest = at + v * std::abs(v) / (2.0 * c.accel_limit);
+    const bool has_target = s.control == ControlMode::Hold ||
+                            (s.control == ControlMode::Aim && !axis.aim_streamed);
+    const double from = has_target ? s.target : rest;
+
+    double to = std::clamp(from + nudge, std::min(at - config_.aim_max_lead_rev, rest),
+                           std::max(at + config_.aim_max_lead_rev, rest));
+    // Inside the soft limit margin already (Goto and the stick can end there):
+    // no further out, but not pushed back in either.
+    const double low = c.min_rev + config_.soft_limit_margin_rev;
+    const double high = c.max_rev - config_.soft_limit_margin_rev;
+    to = std::clamp(to, std::min(low, from), std::max(high, from));
+    s.target = std::clamp(to, c.min_rev, c.max_rev);
+    s.command_velocity = 0.0;
+    s.control = ControlMode::Aim;
+    axis.aim_streamed = false;
+}
+
+// The speed from which the axis stops within `room` even if this program goes
+// quiet: moteus carries on with its last command until the watchdog ends it, and
+// brakes only then. v * t + v^2 / 2a = room.
+double Gimbal::RunOnSpeed(const Axis& axis, double room) const {
+    const double a = axis.config.accel_limit * kBrakeAccelFraction;
+    const double t = config_.watchdog_timeout_s;
+    return a * (std::sqrt(t * t + 2.0 * std::max(room, 0.0) / a) - t);
+}
+
+// moteus moves toward the aim point at up to aim_speed_limit and arrives there
+// at command_velocity. Both must leave room to stop before the travel limit.
+void Gimbal::LimitAim(Axis& axis) {
+    const AxisConfig& c = axis.config;
+    AxisState& s = axis.state;
+    double low = c.min_rev + config_.soft_limit_margin_rev;
+    double high = c.max_rev - config_.soft_limit_margin_rev;
+    if (low > high) low = high = 0.5 * (c.min_rev + c.max_rev);  // tiny range
+    if (axis.aim_streamed) {
+        const double inside = std::clamp(s.target, low, high);
+        const double most = RunOnSpeed(axis, s.command_velocity > 0.0 ? high - inside : inside - low);
+        // Outside: wait at the edge until the target is back.
+        s.command_velocity = inside != s.target ? 0.0
+            : std::clamp(s.command_velocity, -std::min(most, c.max_speed), std::min(most, c.max_speed));
+        s.target = inside;
+    }
+
+    const double at = axis.model_position;
+    const bool up = s.target >= at;
+    double most = std::abs(SoftLimit(axis, up ? c.max_speed : -c.max_speed));
+    // A nudged aim point stands still, so moteus stops there by itself. One that
+    // moves would be overrun.
+    if (axis.aim_streamed) {
+        most = std::min(most, RunOnSpeed(axis, up ? high - std::max(at, s.position)
+                                                  : std::min(at, s.position) - low));
+    }
+    axis.aim_speed_limit = std::max(most, std::min(kAimCreep, c.max_speed));
+}
+
 // Mode transitions:
 //   any  -> Velocity   when the (capped, soft-limited) velocity is non-zero
+//   any  -> Aim        when the aim point was nudged or renewed
 //   Velocity -> Hold   when the command is 0 and the axis has slowed down
 //   Goto -> Hold       when the target is reached
+//   Aim  -> Hold       the same, if it came from a mouse
+//   Aim  -> Velocity   when a streamed target was not renewed
 void Gimbal::StepAxis(Axis& axis) {
     AxisState& s = axis.state;
     const double cap = axis.config.max_speed;
     const double v = SoftLimit(axis, std::clamp(axis.requested_velocity, -cap, cap));
+    const double nudge = std::exchange(axis.nudge, 0.0);
+    const bool renewed = std::exchange(axis.aim_renewed, false);
 
     if (v != 0.0) {
         s.control = ControlMode::Velocity;
         s.command_velocity = v;
         return;
     }
-    // Pushing against a limit still cancels a Goto that leads away from it.
-    if (axis.requested_velocity != 0.0 && s.control == ControlMode::Goto) {
+    const bool arrived = s.online && std::abs(s.position - s.target) < kGotoTolerance &&
+                         std::abs(s.velocity) < config_.hold_entry_speed;
+    if (axis.requested_velocity != 0.0) {
+        // Pushing against a limit still cancels a Goto that leads away from it.
+        if (s.control != ControlMode::Hold) s.control = ControlMode::Velocity;
+    } else if (renewed) {
+        s.control = ControlMode::Aim;
+        axis.aim_streamed = true;
+        s.target = axis.aim_position;
+        s.command_velocity = axis.aim_velocity;
+    } else if (nudge != 0.0) {
+        ApplyNudge(axis, nudge);
+    } else if (s.control == ControlMode::Aim && axis.aim_streamed && !arrived) {
         s.control = ControlMode::Velocity;
     }
 
@@ -261,76 +385,83 @@ void Gimbal::StepAxis(Axis& axis) {
             s.command_velocity = 0.0;  // decelerate (moteus ramps at accel_limit)
             if (s.online && std::abs(s.velocity) < config_.hold_entry_speed) EnterHold(axis);
             break;
+        case ControlMode::Aim:
+            if (arrived && !renewed && nudge == 0.0) {
+                s.control = ControlMode::Hold;
+                s.command_velocity = 0.0;
+                break;
+            }
+            LimitAim(axis);
+            break;
         case ControlMode::Goto:
             s.command_velocity = 0.0;
-            if (std::abs(s.position - s.target) < kGotoTolerance &&
-                std::abs(s.velocity) < config_.hold_entry_speed) {
-                s.control = ControlMode::Hold;  // keep the exact target as hold point
-            }
+            if (arrived) s.control = ControlMode::Hold;  // keep the exact target as hold point
             break;
         case ControlMode::Hold:
             break;
     }
 }
 
-MotorCommand Gimbal::MakeCommand(const Axis& axis) const {
+MotorCommand Gimbal::MakeCommand(Axis& axis) const {
     const AxisConfig& c = axis.config;
     const AxisState& s = axis.state;
+
+    switch (s.control) {
+        case ControlMode::Velocity:
+            // Pure velocity mode: no position target.
+            axis.sent = {std::numeric_limits<double>::quiet_NaN(), s.command_velocity, c.max_speed};
+            break;
+        case ControlMode::Hold:
+            axis.sent = {s.target, 0.0, c.max_speed};
+            break;
+        case ControlMode::Goto:
+            axis.sent = {s.target, 0.0, c.goto_speed};
+            break;
+        case ControlMode::Aim:
+            axis.sent = {s.target, s.command_velocity, axis.aim_speed_limit};
+            break;
+    }
 
     MotorCommand cmd;
     cmd.id = c.motor_id;
     cmd.bus = c.can_bus;
     cmd.kind = MotorCommand::Kind::Position;
+    cmd.position = c.direction * axis.sent.position;
+    cmd.velocity = c.direction * axis.sent.velocity;
+    cmd.velocity_limit = axis.sent.velocity_limit;
     cmd.accel_limit = c.accel_limit;
     cmd.max_torque = c.max_torque;
     cmd.watchdog_s = config_.watchdog_timeout_s;
-
-    switch (s.control) {
-        case ControlMode::Velocity:
-            // Pure velocity mode: no position target.
-            cmd.position = std::numeric_limits<double>::quiet_NaN();
-            cmd.velocity = c.direction * s.command_velocity;
-            cmd.velocity_limit = c.max_speed;
-            break;
-        case ControlMode::Hold:
-            cmd.position = c.direction * s.target;
-            cmd.velocity = 0.0;
-            cmd.velocity_limit = c.max_speed;
-            break;
-        case ControlMode::Goto:
-            cmd.position = c.direction * s.target;
-            cmd.velocity = 0.0;
-            cmd.velocity_limit = c.goto_speed;
-            break;
-    }
     return cmd;
 }
 
 // Follows what moteus does with the command it has had for the last `dt`: ramp
-// at accel_limit to the commanded velocity, or along a trapezoid to the target.
+// at accel_limit to the commanded velocity, or along a trapezoid to the target,
+// which itself moves on at the commanded velocity.
 void Gimbal::AdvanceModel(Axis& axis, double dt) const {
-    const AxisConfig& c = axis.config;
-    const AxisState& s = axis.state;
+    const double accel = axis.config.accel_limit;
     double& x = axis.model_position;
     double& v = axis.model_velocity;
-    const double cap = s.control == ControlMode::Goto ? c.goto_speed : c.max_speed;
+    double target = axis.sent.position;
+    const double cap = axis.sent.velocity_limit;
+    const double velocity = std::clamp(axis.sent.velocity, -cap, cap);
     const int steps = std::clamp(static_cast<int>(std::ceil(dt / 0.001)), 1, 1000);
     const double h = dt / steps;
     for (int i = 0; i < steps; ++i) {
-        double want = s.command_velocity;
-        if (s.control != ControlMode::Velocity) {
-            const double left = s.target - x;
-            const double speed = std::min({std::sqrt(2.0 * c.accel_limit * std::abs(left)),
-                                           std::abs(left) / h, cap});
-            want = std::copysign(speed, left);
+        double want = velocity;
+        if (!std::isnan(target)) {
+            const double left = target - x;
+            const double closing = std::min(std::sqrt(2.0 * accel * std::abs(left)), std::abs(left) / h);
+            want = std::clamp(velocity + std::copysign(closing, left), -cap, cap);
+            target += velocity * h;
         }
-        v += std::clamp(want - v, -c.accel_limit * h, c.accel_limit * h);
+        v += std::clamp(want - v, -accel * h, accel * h);
         x += v * h;
     }
 }
 
 // Armed or not: is this reading possible, given the previous one?
-void Gimbal::CheckReading(Axis& axis) {
+void Gimbal::CheckReading(Axis& axis, std::string* lost) {
     const AxisState& s = axis.state;
     if (!s.online) return;
     std::string why;
@@ -338,7 +469,7 @@ void Gimbal::CheckReading(Axis& axis) {
     // replies is then reported too, which only costs a confirmation.
     const double travel = armed_ ? 1.5 * axis.config.max_speed * axis.seconds_since_reply : 0.0;
     const double moved = s.position - axis.last_position;
-    if (std::abs(moved) > kMaxJumpRev + travel) {
+    if (std::abs(moved) > std::min(kMaxJumpRev, 0.5 / axis.config.gear_ratio) + travel) {
         why = axis.config.name + " position jumped by " + std::to_string(moved) + " rev";
     } else if (armed_ && axis.replies_since_arm >= kArmingReplies && s.mode == motor_mode::kStopped) {
         why = axis.config.name + " motor controller restarted";
@@ -346,16 +477,13 @@ void Gimbal::CheckReading(Axis& axis) {
     if (armed_ && axis.replies_since_arm < kArmingReplies) ++axis.replies_since_arm;
     if (std::isfinite(s.position)) axis.last_position = s.position;
     axis.seconds_since_reply = 0.0;
+    axis.model_at_reply = axis.model_position;
     if (why.empty()) return;
-    position_lost_ = why;
+    *lost = why;
     Trip(why);
 }
 
-std::string Gimbal::TakePositionLost() {
-    std::string why;
-    why.swap(position_lost_);
-    return why;
-}
+PositionLost Gimbal::TakePositionLost() { return std::exchange(position_lost_, {}); }
 
 void Gimbal::CheckSafety(Axis& axis) {
     const AxisState& s = axis.state;
@@ -417,7 +545,7 @@ void Gimbal::Update(double dt_s) {
 
         for (Axis* a : {&yaw_, &pitch_}) {
             if (a->missed_replies > kMaxMissedReplies) Trip(a->config.name + " motor stopped replying");
-            CheckReading(*a);
+            CheckReading(*a, a == &yaw_ ? &position_lost_.yaw : &position_lost_.pitch);
             CheckSafety(*a);
         }
         if (tripped_) {

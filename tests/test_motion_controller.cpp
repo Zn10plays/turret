@@ -57,13 +57,45 @@ struct FakeSource : ControlSource {
     SourceInput Read(Clock::time_point) override {
         SourceInput in;
         in.connected = connected;
+        in.kind = kind;
+        in.yaw = aim_yaw;
+        in.pitch = aim_pitch;
         in.yaw_vel = yaw;
         in.pitch_vel = pitch;
+        in.trigger = trigger;
         return in;
     }
+    void Overridden() override { ++overridden; }
+    void Aim(double at_yaw, double at_pitch, double v = 0) {
+        kind = SourceInput::Kind::Aim;
+        aim_yaw = at_yaw;
+        aim_pitch = at_pitch;
+        yaw = v;
+    }
+    void Rest() { kind = SourceInput::Kind::Velocity; yaw = pitch = 0; }
     SourceId id_;
+    // Not for tests with a real thread.
+    SourceInput::Kind kind = SourceInput::Kind::Velocity;
+    double aim_yaw = 0, aim_pitch = 0;
+    int overridden = 0;
+    std::atomic<double> trigger{0};
     std::atomic<bool> connected{true};
     std::atomic<double> yaw{0}, pitch{0};
+};
+
+// Remembers what it was told, and how often.
+struct FakeTrigger : TriggerOutput {
+    void Set(double v) override { value = v; ++calls; }
+    TriggerStatus status() const override {
+        TriggerStatus s;
+        s.driver = "sim";
+        s.available = true;
+        s.value = value;
+        s.duty = value > 0 ? 0.4 : 0;
+        return s;
+    }
+    std::atomic<double> value{0.99};   // so that nobody forgets to switch it off
+    std::atomic<int> calls{0};
 };
 
 struct Parts {
@@ -72,7 +104,9 @@ struct Parts {
     Motors motors;
     StateStore store;
     MotionCommandQueue queue;
-    FakeSource ps4{SourceId::Ps4}, web{SourceId::Web};
+    FakeSource ps4{SourceId::Ps4}, web{SourceId::Web}, tracker{SourceId::Tracker};
+    FakeTrigger trigger;
+    PoseHistory poses;
 
     MotionStatus Status() { return store.Get().motion; }
     void Send(Type t, SourceId s = SourceId::Web, double yaw = 0, double pitch = 0) {
@@ -88,7 +122,7 @@ struct Parts {
 // Driven by hand with a made-up clock: exact and quick.
 struct Rig : Parts {
     Rig() : Parts(1.0 / 200) {}
-    MotionController mc{cfg, motors.Factory(), store, queue, {&ps4, &web}};
+    MotionController mc{cfg, motors.Factory(), store, queue, {&ps4, &web, &tracker}, {&trigger, &poses}};
     Clock::time_point t{1000s};
 
     void Step() { mc.Step(t); t += 5ms; }
@@ -509,18 +543,20 @@ TEST_CASE("the saved position goes as soon as an axis is turned by hand") {
     Checked c;
     c.Run(0.1);
     c.Confirm();
-    const auto saved = [&] {
-        std::this_thread::sleep_for(200ms);  // written by another thread
-        return std::filesystem::exists(c.dir + "/position");
+    const auto becomes = [&](bool there) {   // written by another thread, to a disk that may be busy
+        for (int i = 0; i < 500 && std::filesystem::exists(c.dir + "/position") != there; ++i) {
+            std::this_thread::sleep_for(20ms);
+        }
+        return std::filesystem::exists(c.dir + "/position") == there;
     };
     c.Run(1.2);
-    CHECK(saved());
+    CHECK(becomes(true));
     c.parts.motors.sim.SetPosition(2, 0.03);
     c.Run(0.01);
-    CHECK_FALSE(saved());
+    CHECK(becomes(false));
     CHECK(c.Why().empty());
     c.Run(1.2);
-    CHECK(saved());
+    CHECK(becomes(true));
 }
 
 TEST_CASE("motor power cycle while the program runs") {
@@ -569,20 +605,341 @@ TEST_CASE("motor power cycle while the program runs") {
     }
 }
 
+TEST_CASE("pitch near zero at power-up needs no confirmation, yaw does") {
+    Checked c;
+    c.Run(0.1);
+    CHECK_THAT(c.Why(), ContainsSubstring("Yaw") && !ContainsSubstring("Pitch"));
+    c.Confirm();
+    REQUIRE(c.Arm());
+    c.parts.Send(Type::Goto, SourceId::Web, 0, 0.22);
+    c.Run(3);
+    c.parts.Send(Type::Disarm);
+    c.Run(0.1);
+
+    SECTION("a restart of the program alone keeps a pitch far from zero") {
+        c.Restart();
+        CHECK(c.Why().empty());
+        CHECK(c.Arm());
+    }
+    SECTION("switched off, and level again when switched on") {
+        c.mc.reset();
+        c.parts.motors.sim.SetPosition(1, -0.045);
+        c.Start();
+        c.Run(0.1);
+        CHECK(c.Why().empty());
+        CHECK(c.Arm());
+    }
+    SECTION("the saved position is lost") {
+        c.mc.reset();
+        std::filesystem::remove(c.dir + "/position");
+        SECTION("pitch level") {
+            c.parts.motors.sim.SetPosition(1, 0.03);
+            c.Start();
+            c.Run(0.1);
+            CHECK_THAT(c.Why(), ContainsSubstring("Yaw") && !ContainsSubstring("Pitch"));
+        }
+        SECTION("pitch more than half a step off") {
+            c.parts.motors.sim.SetPosition(1, 0.055);
+            c.Start();
+            c.Run(0.1);
+            CHECK_THAT(c.Why(), ContainsSubstring("Yaw") && ContainsSubstring("Pitch"));
+        }
+    }
+    SECTION("pitch reads something else, but not near zero") {
+        c.mc.reset();
+        c.parts.motors.sim.SetPosition(1, 0.12);
+        c.Start();
+        c.Run(0.1);
+        CHECK_THAT(c.Why(), ContainsSubstring("Pitch was at") && !ContainsSubstring("Yaw"));
+        CHECK_FALSE(c.Arm());
+    }
+    SECTION("motor power fails while the program runs, with pitch up") {
+        for (double at = 0.22; at > 0.1; at -= 0.01) { c.parts.motors.sim.SetPosition(1, at); c.Run(0.01); }
+        c.parts.motors.sim.SetPosition(1, 0.1);
+        c.Run(0.1);
+        c.parts.motors.sim.SetSilent(1, true);
+        c.Run(1);
+        c.parts.motors.sim.Restart(1, 0.1);  // reads 0, but points up by 36 degrees
+        c.parts.motors.sim.SetSilent(1, false);
+        c.Run(2.1);
+        CHECK_THAT(c.Why(), ContainsSubstring("Pitch was at") && !ContainsSubstring("Yaw"));
+        CHECK_FALSE(c.Arm());
+    }
+}
+
+TEST_CASE("a pitch controller that restarts in operation needs a confirmation") {
+    Checked c;
+    c.Run(0.1);
+    c.Confirm();
+    REQUIRE(c.Arm());
+    c.parts.Send(Type::Goto, SourceId::Web, 0, 0.1);
+    c.Run(3);
+    const bool armed = GENERATE(false, true);
+    if (!armed) { c.parts.Send(Type::Disarm); c.Run(0.1); }
+    c.parts.motors.sim.Restart(1, 0.1);
+    c.Run(0.01);
+    CHECK_THAT(c.Why(), ContainsSubstring("pitch position jumped") && !ContainsSubstring("aw"));
+    CHECK_FALSE(c.Arm());
+    // It reads near zero now, but that must not settle it.
+    c.Restart();
+    CHECK_THAT(c.Why(), ContainsSubstring("Pitch"));
+    CHECK_FALSE(c.Arm());
+    c.Restart();
+    CHECK_FALSE(c.Arm());
+    c.Confirm();
+    CHECK(c.Arm());
+    c.parts.Send(Type::Disarm);
+    c.Run(1.5);
+    c.Restart();
+    CHECK(c.Why().empty());
+}
+
+// ---------------------------------------------------------------------
+// Mouse and tracker
+// ---------------------------------------------------------------------
+
+TEST_CASE("mouse: nudges move the aim point, the stick takes over") {
+    Rig r;
+    r.Arm();
+    r.web.kind = SourceInput::Kind::Nudge;
+    r.web.aim_yaw = 0.0005;
+    r.Run(0.5);  // 100 of them: 0.1 rev/s
+    r.web.aim_yaw = 0;
+    CHECK(r.Status().yaw.control == "aim");
+    r.Run(0.5);
+    CHECK(r.YawPos() == Approx(0.05).margin(0.002));
+    CHECK(r.Status().yaw.control == "hold");
+    r.web.aim_yaw = 0.0005;
+    r.Run(0.1);
+    r.ps4.yaw = -0.2;
+    r.Run(0.3);
+    CHECK(r.Status().active_source == SourceId::Ps4);
+    CHECK(r.Status().yaw.control == "vel");
+    CHECK(r.YawPos() < 0.05);
+}
+
+TEST_CASE("tracker: steers until a person moves, then is told and stays out") {
+    Rig r;
+    r.Arm();
+    for (int i = 0; i < 400; ++i) { r.tracker.Aim(0.1 + i * 0.0005, 0.05, 0.1); r.Step(); }
+    CHECK(r.Status().active_source == SourceId::Tracker);
+    CHECK(r.Status().yaw.control == "aim");
+    CHECK(r.YawPos() == Approx(0.2995).margin(0.002));
+    CHECK(r.tracker.overridden == 0);
+    r.ps4.yaw = -0.3;
+    r.Run(0.2);
+    r.ps4.yaw = 0;
+    r.Run(2);
+    CHECK(r.tracker.overridden == 1);
+    CHECK(r.Status().active_source == SourceId::Ps4);
+    CHECK(r.YawPos() < 0.29);
+    CHECK(r.State() == MotionState::Armed);
+}
+
+TEST_CASE("tracker: its target ends, or its person leaves") {
+    Rig r;
+    r.ps4.connected = false;
+    r.Arm();
+    for (int i = 0; i < 200; ++i) { r.tracker.Aim(i * 0.001, 0, 0.2); r.Step(); }
+    const double at = r.YawPos();
+    SECTION("ends: brakes and stays armed") {
+        r.tracker.Rest();
+        r.Run(8);
+        CHECK(r.State() == MotionState::Armed);
+        CHECK(r.tracker.overridden == 0);
+    }
+    SECTION("nobody left: brakes and disarms") {
+        r.web.connected = false;
+        r.Run(1);
+        CHECK(r.State() == MotionState::Armed);
+        CHECK(r.Status().active_source == SourceId::None);
+        CHECK(r.tracker.overridden == 1);
+        r.Run(4.1);
+        CHECK(r.State() == MotionState::Safe);
+    }
+    CHECK(r.YawPos() - at < 0.01);
+}
+
+TEST_CASE("tracker: told once when a trip, a disarm or a dead bus ends it") {
+    Rig r;
+    r.Arm();
+    r.tracker.Aim(0.2, 0);
+    r.Run(0.2);
+    REQUIRE(r.Status().active_source == SourceId::Tracker);
+    SECTION("trip") { r.motors.sim.InjectFault(1, 33); }
+    SECTION("disarm") { r.Send(Type::Disarm); }
+    SECTION("bus") { r.motors.bus_broken = true; }
+    r.Run(0.1);
+    CHECK(r.tracker.overridden == 1);
+    r.motors.bus_broken = false;
+    r.Run(2.1);
+    r.Send(Type::Arm);
+    r.Run(1);
+    CHECK(r.State() == MotionState::Armed);
+    CHECK(r.tracker.overridden == 1);
+    CHECK(r.Status().yaw.control == "hold");
+}
+
+// ---------------------------------------------------------------------
+// Trigger
+// ---------------------------------------------------------------------
+
+TEST_CASE("trigger: only while armed, also while the tracker steers") {
+    Rig r;
+    r.web.trigger = 1;
+    r.Run(0.1);
+    CHECK(r.trigger.value == 0);
+    r.Arm();  // still held
+    r.Run(0.1);
+    CHECK(r.trigger.value == 0);
+    r.web.trigger = 0;
+    r.tracker.Aim(0.2, 0);
+    r.tracker.trigger = 1;
+    r.Run(0.1);
+    CHECK(r.trigger.value == 0);
+    r.web.trigger = 0.7;
+    r.Step();
+    CHECK(r.trigger.value == 0.7);
+    CHECK(r.Status().trigger.value == 0.7);  // published at once
+    CHECK(r.Status().trigger.source == SourceId::Web);
+    CHECK(r.Status().trigger.driver == "sim");
+    CHECK(r.Status().active_source == SourceId::Tracker);
+
+    bool still_armed = false;
+    SECTION("released") { r.web.trigger = 0; still_armed = true; }
+    SECTION("source lost") { r.web.connected = false; still_armed = true; }
+    SECTION("disarmed") { r.Send(Type::Disarm); }
+    SECTION("tripped") { r.motors.sim.InjectFault(1, 33); }
+    SECTION("bus broken") { r.motors.bus_broken = true; }
+    r.Step();
+    CHECK(r.trigger.value == 0);
+    CHECK(r.Status().trigger.value == 0);
+    CHECK(r.Status().trigger.source == SourceId::None);
+    CHECK((r.State() == MotionState::Armed) == still_armed);
+}
+
+TEST_CASE("trigger: set in every cycle, whatever the state") {
+    Rig r;
+    const auto every_cycle = [&] {
+        const int before = r.trigger.calls;
+        for (int i = 0; i < 20; ++i) {
+            const int calls = r.trigger.calls;
+            r.Step();
+            REQUIRE(r.trigger.calls > calls);
+            REQUIRE(r.trigger.value == 0);
+        }
+        return r.trigger.calls - before;
+    };
+    r.web.trigger = 1;
+    r.motors.hat_present = false;
+    every_cycle();
+    REQUIRE(r.State() == MotionState::Unavailable);
+    r.motors.hat_present = true;
+    r.Run(2.1);
+    every_cycle();
+    REQUIRE(r.mc.Release("test", nullptr));
+    every_cycle();
+    REQUIRE(r.State() == MotionState::OnLoan);
+}
+
+TEST_CASE("trigger: off at the end and when a source breaks") {
+    struct Bad : FakeSource {
+        using FakeSource::FakeSource;
+        bool bad = false;
+        SourceInput Read(Clock::time_point t) override {
+            if (bad) throw std::runtime_error("source broke");
+            return FakeSource::Read(t);
+        }
+    } web(SourceId::Web);
+    Rig r;
+    MotionController mc(r.cfg, r.motors.Factory(), r.store, r.queue, {&web}, {&r.trigger, nullptr});
+    mc.Step(r.t);
+    r.Send(Type::Arm);
+    for (int i = 1; i < 5; ++i) mc.Step(r.t + i * 5ms);
+    web.trigger = 1;
+    mc.Step(r.t + 25ms);
+    REQUIRE(r.trigger.value == 1);
+    SECTION("Stop") { mc.Stop(); }
+    SECTION("exception") { web.bad = true; mc.Step(r.t + 30ms); }
+    CHECK(r.trigger.value == 0);
+    CHECK(r.Status().trigger.value == 0);
+    CHECK(r.Status().trigger.source == SourceId::None);
+}
+
+TEST_CASE("without outputs everything else works") {
+    Rig r;
+    MotionController mc(r.cfg, r.motors.Factory(), r.store, r.queue, {&r.web});
+    mc.Step(r.t);
+    r.Send(Type::Arm);
+    for (int i = 1; i < 5; ++i) mc.Step(r.t + i * 5ms);
+    r.web.trigger = 1;
+    mc.Step(r.t + 25ms);
+    CHECK(r.State() == MotionState::Armed);
+}
+
+// ---------------------------------------------------------------------
+// Pose history
+// ---------------------------------------------------------------------
+
+TEST_CASE("poses: one per cycle at the time it was measured, gone with the bus") {
+    Rig r;
+    r.Step();
+    CHECK(r.poses.Get(r.t - 5ms + 3ms).has_value());  // readings while disarmed count too
+    r.Arm();
+    r.web.yaw = 0.4;
+    r.web.pitch = -0.2;
+    r.Run(0.3);
+    const auto last = r.t - 5ms;
+    const auto p = r.poses.Get(last + 1ms);
+    REQUIRE(p);
+    CHECK(p->yaw == Approx(r.YawPos()).margin(0.001));
+    CHECK(p->yaw_vel == Approx(0.4).margin(0.001));
+    CHECK(p->pitch_vel == Approx(-0.2).margin(0.001));
+    // Half a cycle ago it was half a cycle's way back.
+    CHECK(r.poses.Get(last - 47ms)->yaw == Approx(r.YawPos() - 0.4 * 0.047).margin(0.001));
+
+    SECTION("a silent motor leaves a gap") {
+        r.motors.sim.SetSilent(1, true);
+        r.Run(0.05);
+        CHECK_FALSE(r.poses.Get(r.t).has_value());
+    }
+    SECTION("bus closed") {
+        r.motors.bus_broken = true;
+        r.Step();
+        CHECK_FALSE(r.poses.Get(last).has_value());
+    }
+    SECTION("controller restarted: older readings mean something else") {
+        r.motors.sim.Restart(2, 0.05);
+        r.Step();
+        CHECK_FALSE(r.poses.Get(last).has_value());
+    }
+}
+
 TEST_CASE("limits hold under random input from several sources") {
     const unsigned seed = GENERATE(1u, 2u, 3u, 4u);
     Rig r;
     std::mt19937 rng(seed);
     std::uniform_real_distribution<double> uniform(-1, 1);
     const auto chance = [&](double p) { return (uniform(rng) + 1) / 2 < p; };
-    int armed_cycles = 0;
+    int armed_cycles = 0, aiming = 0, firing = 0;
     double furthest = 0;
     r.Step();
     for (int i = 0; i < 200 * 60; ++i) {
-        for (FakeSource* s : {&r.ps4, &r.web}) {
+        for (FakeSource* s : {&r.ps4, &r.web, &r.tracker}) {
+            if (chance(0.01)) {
+                s->kind = static_cast<SourceInput::Kind>(rng() % 3);
+                s->aim_yaw = uniform(rng);
+                s->aim_pitch = uniform(rng);
+            }
+            if (chance(0.01)) s->trigger = chance(0.5) ? 0 : uniform(rng) * 2;
+            if (s->kind == SourceInput::Kind::Aim) {   // the target moves as it says
+                s->aim_yaw += s->yaw / 200;
+                s->aim_pitch += s->pitch / 200;
+            }
             if (chance(0.01)) { s->yaw = uniform(rng) * 20; s->pitch = uniform(rng) * 20; }
             if (chance(0.01)) { s->yaw = 0; s->pitch = 0; }
-            if (chance(0.0005)) s->yaw = std::nan("");
+            if (chance(0.0005)) (chance(0.5) ? s->yaw : s->pitch) = std::nan("");
+            if (chance(0.0005)) s->aim_yaw = std::nan("");
             if (chance(0.002)) s->connected = !s->connected;
             if (chance(0.01)) r.Send(Type::Goto, s->id(), uniform(rng) * 3, uniform(rng) * 3);
             if (chance(0.02)) r.Send(Type::Arm, s->id());
@@ -599,9 +956,19 @@ TEST_CASE("limits hold under random input from several sources") {
             REQUIRE(std::abs(p) <= 0.505);
         }
         if (s.state == MotionState::Armed) ++armed_cycles;
+        if (s.yaw.control == "aim") ++aiming;
+        if (r.trigger.value > 0) {
+            ++firing;
+            REQUIRE(s.state == MotionState::Armed);
+            REQUIRE((s.trigger.source == SourceId::Ps4 || s.trigger.source == SourceId::Web));
+            const FakeSource& by = s.trigger.source == SourceId::Ps4 ? r.ps4 : r.web;
+            REQUIRE((by.connected && by.trigger > 0));
+        }
     }
     CHECK(armed_cycles > 200 * 20);
     CHECK(furthest > 0.45);  // the limits were really tested
+    CHECK(aiming > 200);
+    CHECK(firing > 200);
 }
 
 // ---------------------------------------------------------------------

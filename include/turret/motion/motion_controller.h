@@ -49,7 +49,7 @@ namespace turret {
 
 // Optional, and must outlive the controller too.
 struct MotionOutputs {
-    TriggerOutput* trigger = nullptr;
+    TriggerOutput* trigger = nullptr;   // set every cycle; 0 unless armed and pressed
     PoseHistory* poses = nullptr;     // gets every reading of the motors
 };
 
@@ -95,6 +95,7 @@ private:
     void GoUnavailable(const std::string& why);
     void ConfirmPosition(const MotionCommand& c);
     void Control(Clock::time_point now);
+    void SetTrigger(double value, SourceId source);
     void Publish(Clock::time_point now, bool force);
     void CountCycle(Clock::time_point start, Clock::time_point end);
 
@@ -114,7 +115,9 @@ private:
     MotionStatus status_;
     MotionStatus published_;
     Clock::time_point next_open_{}, next_publish_{}, last_step_{};
+    Clock::time_point step_began_{};   // by the real clock, also in tests
     Clock::time_point last_update_{};  // epoch = none since the bus was opened
+    double trigger_ = 0;               // 0 = released
     std::string logged_reason_;        // last Unavailable reason in the log
     std::string interrupted_;          // why we went from Armed to Unavailable
 

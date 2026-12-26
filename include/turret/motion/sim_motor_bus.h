@@ -1,7 +1,8 @@
 #pragma once
-// Simulated moteus controllers: follows position/velocity commands with the
-// given speed and acceleration limits, honours the watchdog, and lets tests
-// inject faults. Used by config/dev.yaml and the unit tests.
+// Simulated moteus controllers: follows position, velocity and position plus
+// velocity commands along the same trajectories as moteus's firmware, honours
+// the watchdog, and lets tests inject faults. The axis itself follows without
+// any lag. Used by config/dev.yaml and the unit tests.
 //
 // Time comes from `dt_s` per Cycle() when set (tests, deterministic) or from
 // the wall clock when dt_s is 0.
@@ -37,8 +38,10 @@ public:
 
 private:
     struct Motor { MotorReply r; MotorCommand cmd; double since_cmd = 0; bool silent = false, blocked = false, restarted = false;
-                   double control = 0, control_velocity = 0; };   // what it steers to
+                   double control = 0, control_velocity = 0;    // what it steers to
+                   double target = 0; bool done = false; };     // moves on at cmd.velocity
     void Step(Motor& m, double dt);
+    static void Steer(Motor& m, double h);
 
     double dt_;
     std::mutex m_;
