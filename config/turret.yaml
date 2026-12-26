@@ -12,8 +12,8 @@ motion:
   driver: moteus        # moteus / sim / none
   # Revolutions and rev/s of the gimbal output; positive = right / up.
   # min/max can be narrowed here but never widened past +-0.5.
-  yaw:   {motor_id: 2, can_bus: 1, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 1.0, accel_limit: 4.0, goto_speed: 0.5, max_torque: 1.0}
-  pitch: {motor_id: 1, can_bus: 3, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 0.4, accel_limit: 1.5, goto_speed: 0.2, max_torque: 1.0}
+  yaw:   {motor_id: 2, can_bus: 1, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 1.0, accel_limit: 4.0, goto_speed: 0.5, max_torque: 1.0, gear_ratio: 8}
+  pitch: {motor_id: 1, can_bus: 3, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 0.4, accel_limit: 1.5, goto_speed: 0.2, max_torque: 1.0, gear_ratio: 10, starts_near_zero: true}
   lost_source_disarm_s: 5   # controller/browser vanished: brake, hold, then disarm
   teleop:
     yaw:   {gain: 1.0, max: 1.0, deadzone: 0.08, expo: 0.5}
@@ -24,11 +24,24 @@ input:
   ps4_enabled: true
   web_jog_timeout_ms: 300
 
+# The launcher's trigger motor, on the pi3hat's UT connector.
+trigger:
+  driver: sysfs         # sysfs (the Pi's hardware PWM) / sim / none
+  pwm_gpio: 13          # physical pin 33
+  dir_gpio: 12          # physical pin 32, always held low
+  frequency_hz: 15000
+  min_duty: 0.40        # trigger just pressed; released is always 0
+  max_duty: 0.55        # pressed all the way
+
+track:
+  enabled: true
+
 cameras:
   driver: basler        # basler / sim / none
   autostart: true
   left_serial: ""             # not fitted yet; empty = any unclaimed camera
   right_serial: "21720592"    # acA2000-165um
+  lens_mm: 0                  # printed on the lens; 0 = unknown. Not used once calibrated
   sync: auto            # auto / cable / software / free
   default_preset: fast
   presets:

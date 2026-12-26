@@ -23,6 +23,25 @@ struct MotionConfig {
     std::string position_file;          // from service.state_dir; empty = not saved
 };
 
+struct TriggerConfig {
+    std::string driver = "none";        // sysfs / sim / none
+    int pwm_gpio = 13;                  // 12 or 13: the pins with hardware PWM
+    int dir_gpio = 12;                  // held low all the time; -1 = none
+    double frequency_hz = 15000;
+    double min_duty = 0.40;             // trigger just pressed
+    double max_duty = 0.55;             // all the way; released is always 0
+};
+
+struct TrackConfig {
+    bool enabled = true;
+    double max_fps = 120;               // frames looked at per second, at most
+    double latency_ms = 12;             // from result to the gimbal moving
+    double max_speed = 0.5;             // rev/s, faster targets are dropped
+    double coast_ms = 250;              // lost: carry on as predicted this long
+    double reacquire_ms = 2000;         // then search this long before giving up
+    bool move_roi = false;              // shift the camera's ROI after the target
+};
+
 struct InputConfig {
     bool ps4_enabled = true;
     int web_jog_timeout_ms = 300;
@@ -46,6 +65,10 @@ struct CamerasConfig {
     std::vector<CameraPreset> presets;
     int sim_count = 1;                  // sim driver: cameras present at start (0-2)
     double hotplug_poll_s = 2.0;
+    // Used until a camera has been calibrated. 0 = unknown, a guess is used.
+    double lens_mm = 0;                 // focal length printed on the lens
+    double pixel_um = 5.5;              // acA2000-165um
+    std::string calibration_dir;        // from service.state_dir; empty = not saved
     // Browser view
     double view_fps = 15.0;
     int view_max_width = 1024;
@@ -73,6 +96,8 @@ struct Config {
     ServiceConfig service;
     MotionConfig motion;
     InputConfig input;
+    TriggerConfig trigger;
+    TrackConfig track;
     CamerasConfig cameras;
     WebConfig web;
 };

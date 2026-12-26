@@ -90,6 +90,8 @@ void ReadAxis(Section s, AxisConfig& a) {
     s.Num("goto_speed", a.goto_speed, 0.001, 2);
     if (a.goto_speed > a.max_speed) Fail(a.name + ": goto_speed must not be above max_speed");
     s.Num("max_torque", a.max_torque, 0.01, 10);
+    s.Num("gear_ratio", a.gear_ratio, 1, 100);
+    s.Get("starts_near_zero", a.starts_near_zero);
     s.Done();
 }
 
@@ -123,6 +125,8 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
     g.pitch.max_speed = 0.4;
     g.pitch.accel_limit = 1.5;
     g.pitch.goto_speed = 0.2;
+    g.pitch.gear_ratio = 10.0;
+    g.pitch.starts_near_zero = true;
 
     YAML::Node doc;
     try {
@@ -151,6 +155,7 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
         s.Num("trip_margin_rev", g.trip_margin_rev, 0.001, 0.1);
         s.Num("soft_limit_margin_rev", g.soft_limit_margin_rev, 0.005, 0.1);
         s.Num("max_slip_rev", g.max_slip_rev, 0.02, 0.12);
+        s.Num("aim_max_lead_rev", g.aim_max_lead_rev, 0.01, 0.2);
         s.Get("check_position", c.motion.check_position);
         s.Num("hold_entry_speed", g.hold_entry_speed, 0.001, 0.5);
         s.Num("lost_source_disarm_s", c.motion.lost_source_disarm_s, 0, 60);
@@ -166,6 +171,31 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
         Section s = root.Sub("input");
         s.Get("ps4_enabled", c.input.ps4_enabled);
         s.Num("web_jog_timeout_ms", c.input.web_jog_timeout_ms, 100, 1000);
+        s.Done();
+    }
+    {
+        TriggerConfig& t = c.trigger;
+        Section s = root.Sub("trigger");
+        s.Choice("driver", t.driver, {"sysfs", "sim", "none"});
+        s.Num("pwm_gpio", t.pwm_gpio, 12, 13);
+        s.Num("dir_gpio", t.dir_gpio, -1, 27);
+        if (t.dir_gpio == t.pwm_gpio) Fail("trigger.dir_gpio and pwm_gpio are the same");
+        s.Num("frequency_hz", t.frequency_hz, 100, 50000);
+        s.Num("min_duty", t.min_duty, 0, 0.8);
+        s.Num("max_duty", t.max_duty, 0, 0.8);
+        if (t.min_duty > t.max_duty) Fail("trigger.min_duty must not be above max_duty");
+        s.Done();
+    }
+    {
+        TrackConfig& t = c.track;
+        Section s = root.Sub("track");
+        s.Get("enabled", t.enabled);
+        s.Num("max_fps", t.max_fps, 1, 500);
+        s.Num("latency_ms", t.latency_ms, 0, 100);
+        s.Num("max_speed", t.max_speed, 0.01, 2);
+        s.Num("coast_ms", t.coast_ms, 0, 1000);
+        s.Num("reacquire_ms", t.reacquire_ms, 0, 10000);
+        s.Get("move_roi", t.move_roi);
         s.Done();
     }
     {
@@ -205,6 +235,8 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
         if (!found) Fail("cameras.default_preset '" + k.default_preset + "' is not in cameras.presets");
         s.Num("sim_count", k.sim_count, 0, 2);
         s.Num("hotplug_poll_s", k.hotplug_poll_s, 0.1, 60);
+        s.Num("lens_mm", k.lens_mm, 0, 1000);
+        s.Num("pixel_um", k.pixel_um, 0.5, 50);
         s.Num("view_fps", k.view_fps, 1, 60);
         s.Num("view_max_width", k.view_max_width, 0, 4096);
         s.Num("jpeg_quality", k.jpeg_quality, 10, 100);
@@ -225,7 +257,10 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
     c.web.root = Resolve(c.web.root, base_dir);
     c.cameras.snapshot_dir = Resolve(c.cameras.snapshot_dir, base_dir);
     c.service.state_dir = Resolve(c.service.state_dir, base_dir);
-    if (!c.service.state_dir.empty()) c.motion.position_file = c.service.state_dir + "/position";
+    if (!c.service.state_dir.empty()) {
+        c.motion.position_file = c.service.state_dir + "/position";
+        c.cameras.calibration_dir = c.service.state_dir + "/calibration";
+    }
     c.service.loan_socket = Resolve(c.service.loan_socket, base_dir);
     return c;
 }

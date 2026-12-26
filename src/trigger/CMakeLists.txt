@@ -1,0 +1,2 @@
+turret_module(trigger trigger_output.cpp)
+target_link_libraries(turret_trigger PUBLIC turret_core)

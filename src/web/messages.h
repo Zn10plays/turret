@@ -15,13 +15,17 @@
 namespace turret::web {
 
 struct ClientMessage {
-    enum class Type { Unknown, Disarm, Ping, Acquire, Release, Jog, Arm, Home, Goto, ConfirmPosition, Stream, Camera,
+    enum class Type { Unknown, Disarm, Ping, Acquire, Release, Jog, Arm, Home, Goto, ConfirmPosition,
+                      Aim, Trigger, Track, TrackStop, Crosshair, Calibrate, Stream, Camera,
                       Preset, PresetSave, PresetDelete, Snapshot, Hotspot };
     Type type = Type::Unknown;
     std::string id;             // as JSON, empty if the message had none
     bool flag = false;          // force / fine / on
     double yaw = 0, pitch = 0;
+    double x = 0, y = 0;        // full sensor pixels
+    double value = 0;           // trigger
     std::string name;           // camera or preset
+    std::string action;         // calibrate
     camera::CameraSettings settings;
 };
 

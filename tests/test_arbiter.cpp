@@ -15,11 +15,17 @@ MotionCommand Cmd(Type t, SourceId s) {
     return c;
 }
 
+SourceInput Connected() {
+    SourceInput in;
+    in.connected = true;
+    return in;
+}
+
 // PS4, web, tracker; all connected and idle to begin with. 5 ms per step.
 struct Rig {
     Arbiter a{{SourceId::Ps4, SourceId::Web, SourceId::Tracker}, 5.0};
     Arbiter::Clock::time_point t{1000s};
-    std::vector<SourceInput> in{{true, 0, 0}, {true, 0, 0}, {true, 0, 0}};
+    std::vector<SourceInput> in = std::vector<SourceInput>(3, Connected());
     bool armed = false;
     SourceInput& ps4 = in[0];
     SourceInput& web = in[1];

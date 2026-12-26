@@ -20,17 +20,21 @@
 #include <string>
 #include <vector>
 
+#include "turret/calib/calibration_service.h"
 #include "turret/camera/camera_manager.h"
 #include "turret/core/commands.h"
 #include "turret/core/config.h"
 #include "turret/core/loan_broker.h"
 #include "turret/core/log.h"
 #include "turret/core/network_nm.h"
+#include "turret/core/pose_history.h"
 #include "turret/core/sd_notify.h"
 #include "turret/core/state.h"
 #include "turret/input/ps4_source.h"
 #include "turret/input/web_source.h"
 #include "turret/motion/motion_controller.h"
+#include "turret/track/tracker.h"
+#include "turret/trigger/trigger_output.h"
 #include "turret/web/server.h"
 
 #ifndef TURRET_VERSION
@@ -61,9 +65,13 @@ int Run(const Config& cfg) {
 
     LOG_INFO("turretd") << cfg.service.name << " " << TURRET_VERSION << " starting";
 
+    // Before any thread exists, it may fork.
+    const std::unique_ptr<TriggerOutput> trigger = OpenTriggerOutput(cfg.trigger);
+
     // Order matters: things are destroyed in reverse, users before what they use.
     StateStore state;
     MotionCommandQueue commands;
+    PoseHistory poses;
     WebSource web_source(cfg.motion.teleop, std::chrono::milliseconds(cfg.input.web_jog_timeout_ms));
     camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state);
 
@@ -79,12 +87,18 @@ int Run(const Config& cfg) {
         ps4 = std::make_unique<Ps4Source>(cfg.motion.teleop, commands, state, cb);
     }
 
-    // Who may move the gimbal, highest priority first. A tracker goes last.
+    CalibrationService calibration(cfg.cameras, state);
+    Tracker tracker(cfg.track, {&cameras, &poses,
+                                [&](const std::string& camera) { return calibration.ModelFor(camera); },
+                                [&](const Observation& o) { calibration.Observe(o); }, &state});
+
+    // Who may move the gimbal, highest priority first.
     std::vector<ControlSource*> sources;
     if (ps4) sources.push_back(ps4.get());
     sources.push_back(&web_source);
+    if (cfg.track.enabled) sources.push_back(&tracker);
     MotionController motion(cfg.motion, [&] { return OpenMotorBus(cfg.motion.driver); }, state,
-                            commands, sources);
+                            commands, sources, {trigger.get(), &poses});
 
     // First of all to start: it is also the check for a second instance, which
     // must not get as far as touching the hardware.
@@ -115,6 +129,8 @@ int Run(const Config& cfg) {
     deps.cameras = &cameras;
     deps.video = &cameras;
     deps.network = &network;
+    deps.tracker = &tracker;
+    deps.calibration = &calibration;
     deps.service_name = cfg.service.name;
     deps.snapshot_dir = cfg.cameras.snapshot_dir;
     deps.version = TURRET_VERSION;
@@ -130,6 +146,7 @@ int Run(const Config& cfg) {
     motion.Start();
     if (ps4) ps4->Start();
     cameras.Start();
+    tracker.Start();
 
     LOG_INFO("turretd") << "ready; motors stay off until armed";
     SdNotify("READY=1");
@@ -150,6 +167,7 @@ int Run(const Config& cfg) {
     server.Stop();
     if (broker) broker->Stop();
     motion.Stop();
+    tracker.Stop();
     cameras.Stop();
     LOG_INFO("turretd") << "stopped";
     return 0;

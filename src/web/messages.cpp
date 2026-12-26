@@ -50,6 +50,11 @@ struct Fields {
         Fail(key, "a string");
         return {};
     }
+    std::string Camera() {
+        const std::string s = Text("camera");
+        if (s != "left" && s != "right") Fail("camera", "\"left\" or \"right\"");
+        return s;
+    }
     std::string PresetName() {
         const std::string s = Text("name");
         bool ok = !s.empty() && s.size() <= 64;
@@ -110,7 +115,9 @@ bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error)
     static const std::map<std::string_view, Type> types = {
         {"disarm", Type::Disarm}, {"ping", Type::Ping}, {"acquire", Type::Acquire}, {"release", Type::Release},
         {"jog", Type::Jog}, {"arm", Type::Arm}, {"home", Type::Home}, {"goto", Type::Goto},
-        {"confirm_position", Type::ConfirmPosition},
+        {"confirm_position", Type::ConfirmPosition}, {"aim", Type::Aim}, {"trigger", Type::Trigger},
+        {"track", Type::Track}, {"track_stop", Type::TrackStop}, {"crosshair", Type::Crosshair},
+        {"calibrate", Type::Calibrate},
         {"stream", Type::Stream}, {"camera", Type::Camera}, {"preset", Type::Preset},
         {"preset_save", Type::PresetSave}, {"preset_delete", Type::PresetDelete},
         {"snapshot", Type::Snapshot}, {"hotspot", Type::Hotspot}};
@@ -136,6 +143,15 @@ bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error)
     Fields f{o, {}};
     switch (out->type) {
         case Type::Acquire: out->flag = f.Bool("force", false); break;
+        case Type::Aim: out->yaw = f.Number("yaw"); out->pitch = f.Number("pitch"); break;
+        case Type::Trigger: out->value = f.Number("value"); break;
+        case Type::Track: out->flag = f.Bool("steer", true); [[fallthrough]];
+        case Type::Crosshair: out->name = f.Camera(); out->x = f.Number("x"); out->y = f.Number("y"); break;
+        case Type::Calibrate:
+            out->action = f.Text("action");
+            if (out->action == "start") out->name = f.Camera();
+            else if (out->action != "finish" && out->action != "cancel") f.Fail("action", "start, finish or cancel");
+            break;
         case Type::Jog: out->flag = f.Bool("fine", false); [[fallthrough]];
         case Type::Goto:
         case Type::ConfirmPosition: out->yaw = f.Number("yaw"); out->pitch = f.Number("pitch"); break;
@@ -171,7 +187,25 @@ StateParts StateJson(const SystemState& s, const NetworkStatus& n) {
         {"state", ToString(m.state)}, {"fault", Str(m.fault)}, {"loaned_to", Str(m.loaned_to)},
         {"confirm_position", Str(m.confirm_position)}, {"simulated", m.simulated}, {"source", ToString(m.active_source)}, {"loop_hz", Num(m.loop_hz)},
         {"loop_worst_ms", Num(m.loop_worst_ms)}, {"overruns", m.overruns},
-        {"yaw", AxisJson(m.yaw)}, {"pitch", AxisJson(m.pitch)}};
+        {"yaw", AxisJson(m.yaw)}, {"pitch", AxisJson(m.pitch)},
+        {"trigger", {{"driver", Str(m.trigger.driver)}, {"available", m.trigger.available},
+                     {"error", Str(m.trigger.error)}, {"value", Num(m.trigger.value)},
+                     {"duty", Num(m.trigger.duty)}, {"source", ToString(m.trigger.source)}}}};
+    const TrackStatus& t = s.track;
+    const json::object track = {
+        {"enabled", t.enabled}, {"state", ToString(t.state)}, {"steering", t.steering},
+        {"message", Str(t.message)}, {"camera", Str(t.camera)}, {"x", Num(t.x)}, {"y", Num(t.y)},
+        {"width", Num(t.width)}, {"height", Num(t.height)}, {"confidence", Num(t.confidence)},
+        {"yaw", Num(t.yaw)}, {"pitch", Num(t.pitch)}, {"fps", Num(t.fps)}, {"latency_ms", Num(t.latency_ms)}};
+    json::array geometry;
+    for (const CameraGeometry& g : s.calibration.cameras)
+        geometry.push_back({{"camera", Str(g.camera)}, {"source", Str(g.source)}, {"fx", Num(g.fx)}, {"fy", Num(g.fy)},
+                            {"crosshair_x", Num(g.crosshair_x)}, {"crosshair_y", Num(g.crosshair_y)},
+                            {"mount_known", g.mount_known}, {"error_px", Num(g.error_px)}});
+    const json::object calibration = {
+        {"cameras", std::move(geometry)}, {"running", Str(s.calibration.running)}, {"samples", s.calibration.samples},
+        {"yaw_range", Num(s.calibration.yaw_range)}, {"pitch_range", Num(s.calibration.pitch_range)},
+        {"message", Str(s.calibration.message)}};
     const json::object ps4 = {{"enabled", s.ps4.enabled}, {"connected", s.ps4.connected}, {"device", Str(s.ps4.device)}};
     const json::object vision = {
         {"enabled", v.enabled}, {"simulated", v.simulated}, {"streaming", v.want_streaming},
@@ -184,7 +218,8 @@ StateParts StateJson(const SystemState& s, const NetworkStatus& n) {
 
     StateParts out;
     out.head = "{\"type\":\"state\",\"motion\":" + json::serialize(motion) + ",\"ps4\":" + json::serialize(ps4) +
-               ",\"vision\":" + json::serialize(vision);
+               ",\"vision\":" + json::serialize(vision) + ",\"track\":" + json::serialize(track) +
+               ",\"calibration\":" + json::serialize(calibration);
     out.tail = ",\"network\":" + json::serialize(network) + "}";
     return out;
 }

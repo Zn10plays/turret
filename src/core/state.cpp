@@ -23,6 +23,17 @@ const char* ToString(SourceId s) {
     return "?";
 }
 
+const char* ToString(TrackState s) {
+    switch (s) {
+        case TrackState::Off: return "off";
+        case TrackState::Acquire: return "acquire";
+        case TrackState::Track: return "track";
+        case TrackState::Coast: return "coast";
+        case TrackState::Reacquire: return "reacquire";
+    }
+    return "?";
+}
+
 const char* ToString(CameraState s) {
     switch (s) {
         case CameraState::Absent: return "absent";

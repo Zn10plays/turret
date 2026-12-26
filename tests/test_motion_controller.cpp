@@ -54,7 +54,13 @@ private:
 struct FakeSource : ControlSource {
     explicit FakeSource(SourceId id) : id_(id) {}
     SourceId id() const override { return id_; }
-    SourceInput Read(Clock::time_point) override { return {connected, yaw, pitch}; }
+    SourceInput Read(Clock::time_point) override {
+        SourceInput in;
+        in.connected = connected;
+        in.yaw_vel = yaw;
+        in.pitch_vel = pitch;
+        return in;
+    }
     SourceId id_;
     std::atomic<bool> connected{true};
     std::atomic<double> yaw{0}, pitch{0};

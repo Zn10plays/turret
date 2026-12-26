@@ -36,14 +36,22 @@
 #include "turret/core/commands.h"
 #include "turret/core/config.h"
 #include "turret/core/loanable.h"
+#include "turret/core/pose_history.h"
 #include "turret/core/state.h"
 #include "turret/input/arbiter.h"
 #include "turret/input/control_source.h"
 #include "turret/motion/gimbal.h"
 #include "turret/motion/motor_bus.h"
 #include "turret/motion/position_guard.h"
+#include "turret/trigger/trigger_output.h"
 
 namespace turret {
+
+// Optional, and must outlive the controller too.
+struct MotionOutputs {
+    TriggerOutput* trigger = nullptr;
+    PoseHistory* poses = nullptr;     // gets every reading of the motors
+};
 
 class MotionController : public Loanable {
 public:
@@ -53,7 +61,8 @@ public:
     using BusFactory = std::function<std::unique_ptr<MotorBus>()>;
 
     MotionController(const MotionConfig& config, BusFactory open_bus, StateStore& state,
-                     MotionCommandQueue& commands, std::vector<ControlSource*> sources);
+                     MotionCommandQueue& commands, std::vector<ControlSource*> sources,
+                     MotionOutputs outputs = {});
     ~MotionController() override;  // Stop()
 
     void Start();
@@ -94,6 +103,7 @@ private:
     StateStore& store_;
     MotionCommandQueue& commands_;
     const std::vector<ControlSource*> sources_;
+    const MotionOutputs outputs_;
 
     // Everything below up to the mutex belongs to the control thread.
     std::unique_ptr<MotorBus> bus_;

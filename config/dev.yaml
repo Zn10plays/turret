@@ -13,6 +13,9 @@ motion:
 input:
   ps4_enabled: false    # the controller belongs to the real service
 
+trigger:
+  driver: sim
+
 cameras:
   driver: sim
   sim_count: 1          # 0, 1 or 2

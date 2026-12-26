@@ -692,9 +692,31 @@ void Server::Impl::WsClient::Control(const ClientMessage& m) {
         }
         case Type::Release: source->Release(id); return Result(m.id, true, "");
         case Type::Jog: return Result(m.id, source->Jog(id, m.yaw, m.pitch, m.flag), no_control);
+        case Type::Aim: return Result(m.id, source->Aim(id, m.yaw, m.pitch), no_control);
+        case Type::Trigger: return Result(m.id, source->Trigger(id, m.value), no_control);
+        case Type::TrackStop:
+            if (impl.deps.tracker) impl.deps.tracker->Drop();
+            return Result(m.id, true, "");
         default: break;
     }
     if (source->holder() != id) return Result(m.id, false, no_control);
+    std::string error;
+    if (m.type == Type::Track) {
+        if (!impl.deps.tracker) return Result(m.id, false, "tracking is not available");
+        // Calibrating by motion, the tracker must only watch.
+        const bool steer = m.flag && impl.deps.state->Get().calibration.running.empty();
+        const bool ok = impl.deps.tracker->Lock(m.name, m.x, m.y, steer, &error);
+        return Result(m.id, ok, error);
+    }
+    if (m.type == Type::Crosshair || m.type == Type::Calibrate) {
+        CalibrationControl* c = impl.deps.calibration;
+        if (!c) return Result(m.id, false, "calibration is not available");
+        const bool ok = m.type == Type::Crosshair ? c->SetCrosshair(m.name, m.x, m.y, &error)
+                        : m.action == "start"     ? c->StartMotion(m.name, &error)
+                        : m.action == "finish"    ? c->FinishMotion(&error)
+                                                  : (c->CancelMotion(), true);
+        return Result(m.id, ok, error);
+    }
     if (!impl.deps.motion) return Result(m.id, false, "motion is not available");
     MotionCommand c;
     c.source = SourceId::Web;

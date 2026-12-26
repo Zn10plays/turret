@@ -40,7 +40,8 @@ Text frames, one JSON object each.
    "yaw":{"online":true,"position":0.01,"velocity":0,"torque":0,"temperature":30,
           "voltage":24,"command_velocity":0,"target":0,"min":-0.5,"max":0.5,
           "control":"hold","motor_mode":0,"motor_fault":0},
-   "pitch":{}},
+   "pitch":{},
+   "trigger":{"driver":"sysfs","available":true,"error":"","value":0,"duty":0,"source":"none"}},
  "ps4":{"enabled":true,"connected":false,"device":""},
  "vision":{"enabled":true,"simulated":false,"streaming":true,"loaned_to":"",
    "mode":"mono","sync":"none","pair_hz":0,"skew_ms":0,
@@ -49,6 +50,11 @@ Text frames, one JSON object each.
      "sensor_width":0,"sensor_height":0,"roi":{"width":0,"height":0,"x":0,"y":0},
      "exposure_us":0,"gain_db":0,"auto_exposure":false,"fps":0,"max_fps":0,
      "frame_rate_limit":0,"frames":0,"dropped":0}]},
+ "track":{"enabled":true,"state":"off","steering":false,"message":"","camera":"right",
+   "x":0,"y":0,"width":0,"height":0,"confidence":0,"yaw":0,"pitch":0,"fps":0,"latency_ms":0},
+ "calibration":{"cameras":[{"camera":"right","source":"guess","fx":2182,"fy":2182,
+     "crosshair_x":1023.5,"crosshair_y":543.5,"mount_known":false,"error_px":0}],
+   "running":"","samples":0,"yaw_range":0,"pitch_range":0,"message":""},
  "control":{"holder":0,"yours":false},
  "network":{"available":false,"mode":"offline","ssid":"","signal":0,
    "addresses":[{"interface":"eth0","ip":"192.168.50.2"}]}}
@@ -59,6 +65,16 @@ Text frames, one JSON object each.
 - `motion.source`: `none`, `ps4`, `web`, `tracker`
 - `vision.mode`: `none`, `mono`, `stereo`; `vision.sync`: `none`, `cable`,
   `software`, `not-synced`; camera `state`: `absent`, `idle`, `streaming`, `error`
+- axis `control`: `hold`, `vel`, `goto`, `aim`; in `aim`, `target` is the aim point,
+  which runs a little ahead of `position`
+- `motion.trigger`: `value` 0..1 as pressed, `duty` as sent to the motor, `source`
+  who presses it (`none`, `ps4`, `web`)
+- `track.state`: `off`, `acquire`, `track`, `coast` (target lost for a moment, moving
+  on as predicted), `reacquire` (searching). `steering` false = only watching.
+  `x y width height` are full sensor pixels, `yaw pitch` the target's direction in rev
+- `calibration.cameras`: `source` is `guess`, `lens`, `board` or `motion`; `fx fy
+  crosshair_x crosshair_y` in full sensor pixels, whatever the ROI. `running`: the
+  camera being calibrated by motion
 - `control.holder` is the client id holding browser control (0 = nobody)
 
 `log`, new lines (the last 200 on connect):
@@ -78,6 +94,12 @@ finished. Camera and network results can arrive after later control results.
 | `{"type":"acquire","force":false}` | no | take control; `force` takes it from another browser |
 | `{"type":"release"}` | no | give control up |
 | `{"type":"jog","yaw":0.2,"pitch":0,"fine":false}` | yes | stick values -1..1, sent at 20 Hz while moving; the axis stops if none arrive for 300 ms |
+| `{"type":"aim","yaw":0.001,"pitch":0}` | yes | mouse movement: shifts the aim point by this many rev (right / up positive), at most 60 times a second. The gimbal follows; the aim point can only run ahead of it by `motion.aim_max_lead_rev` |
+| `{"type":"trigger","value":1}` | yes | 0..1; repeat every 100 ms while pressed, off after 300 ms without. Only acts while armed, and only after it was seen at 0 since arming |
+| `{"type":"track","camera":"right","x":900,"y":500,"steer":true}` | yes | follow what is at this point (full sensor pixels). Moving the gimbal by hand ends the steering |
+| `{"type":"track_stop"}` | no | |
+| `{"type":"crosshair","camera":"right","x":1023.5,"y":543.5}` | yes | where the launcher points; saved |
+| `{"type":"calibrate","action":"start","camera":"right"}` | yes | calibration by motion: `start`, then `track` a fixed object, move the gimbal around, then `finish` (or `cancel`) |
 | `{"type":"arm"}` | yes | |
 | `{"type":"home"}` | yes | |
 | `{"type":"goto","yaw":0.1,"pitch":0}` | yes | revolutions |
@@ -88,6 +110,8 @@ finished. Camera and network results can arrive after later control results.
 | `{"type":"preset_save","name":"x"}` / `preset_delete` | no | |
 | `{"type":"snapshot"}` | no | |
 | `{"type":"hotspot","on":true}` | no | switches the Pi's Wi-Fi; may drop this connection |
+
+Nothing but a person ever presses the trigger: the tracker only aims.
 
 A PS4 stick takes over from the browser at any time. Closing the page gives
 control up; the gimbal then brakes, holds, and disarms after

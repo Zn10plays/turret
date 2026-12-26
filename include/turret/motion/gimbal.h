@@ -62,6 +62,12 @@ struct AxisConfig {
     double accel_limit = 1.0;       // rev/s^2, moteus ramp + soft-limit braking
     double goto_speed = 0.15;       // rev/s for SetTarget()/Home()
     double max_torque = 1.0;        // Nm
+    // Motor turns per turn of the axis. After a power cycle the position is only
+    // known up to a multiple of 1/gear_ratio rev.
+    double gear_ratio = 8.0;
+    // The axis is always near zero when its controller powers up, so a reading
+    // within half such a step of zero can be trusted then.
+    bool starts_near_zero = false;
 };
 
 struct GimbalConfig {
@@ -70,6 +76,7 @@ struct GimbalConfig {
     double trip_margin_rev = 0.03;
     double soft_limit_margin_rev = 0.01;
     double max_slip_rev = 0.1;       // measured vs. intended position, trips beyond
+    double aim_max_lead_rev = 0.08;  // how far a mouse may pull the aim point ahead
     double hold_entry_speed = 0.02;  // rev/s, below this a stopped axis latches Hold
     double watchdog_timeout_s = 0.1;
     double control_rate_hz = 200.0;

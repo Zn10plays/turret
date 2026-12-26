@@ -27,10 +27,13 @@ function(turret_module name)
 endfunction()
 
 add_subdirectory(src/core)
+add_subdirectory(src/trigger)
 add_subdirectory(src/motion)
 add_subdirectory(src/input)
 add_subdirectory(src/camera)
 add_subdirectory(src/stream)
+add_subdirectory(src/calib)
+add_subdirectory(src/track)
 add_subdirectory(src/web)
 add_subdirectory(apps)
 

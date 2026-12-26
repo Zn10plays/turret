@@ -57,9 +57,9 @@ double Ms(std::chrono::steady_clock::duration d) {
 
 MotionController::MotionController(const MotionConfig& config, BusFactory open_bus,
                                    StateStore& state, MotionCommandQueue& commands,
-                                   std::vector<ControlSource*> sources)
+                                   std::vector<ControlSource*> sources, MotionOutputs outputs)
     : config_(config), open_bus_(std::move(open_bus)), store_(state), commands_(commands),
-      sources_(std::move(sources)), arbiter_(Ids(sources_), config.lost_source_disarm_s),
+      sources_(std::move(sources)), outputs_(outputs), arbiter_(Ids(sources_), config.lost_source_disarm_s),
       inputs_(sources_.size()), guard_(config.position_file, config.check_position) {
     status_.simulated = config_.driver == "sim";
     status_.fault = "starting";

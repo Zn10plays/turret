@@ -1,5 +1,5 @@
 turret_module(motion gimbal.cpp sim_motor_bus.cpp motor_bus.cpp position_guard.cpp motion_controller.cpp)
-target_link_libraries(turret_motion PUBLIC turret_core turret_input)
+target_link_libraries(turret_motion PUBLIC turret_core turret_input turret_trigger)
 
 if(TURRET_WITH_MOTEUS)
   # Pinned: the commits this was tested with. Update on purpose, then retest.

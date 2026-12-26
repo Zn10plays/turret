@@ -8,7 +8,7 @@ target_link_libraries(turretctl turret_core)
 
 # The service
 add_executable(turretd turretd.cpp)
-target_link_libraries(turretd turret_web turret_vision turret_motion turret_input turret_core)
+target_link_libraries(turretd turret_web turret_track turret_calib turret_vision turret_motion turret_input turret_core)
 execute_process(COMMAND git -C ${PROJECT_SOURCE_DIR} describe --always --dirty
   OUTPUT_VARIABLE _version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT _version)
