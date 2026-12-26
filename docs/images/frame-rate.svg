@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 300" width="760" height="300" role="img" aria-labelledby="t d" font-family="system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif">
+<title id="t">Camera frame rate by picture size</title>
+<desc id="d">2048 × 1088: 169 frames per second; 1024 × 544: 334 frames per second; 640 × 480: 377 frames per second; 512 × 272: 484 frames per second</desc>
+<rect width="760" height="300" rx="8" fill="#ffffff"/>
+<text x="24" y="34" font-size="17" fill="#191919" text-anchor="start" font-weight="600">A smaller picture gives more frames per second</text>
+<text x="24" y="55" font-size="13" fill="#666666" text-anchor="start" font-weight="400">Highest rate the camera reports at each size, acA2000-165um on USB 3</text>
+<line x1="190.0" x2="190.0" y1="80" y2="248" stroke="#e7e7e7"/>
+<text x="190.0" y="268" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">0</text>
+<line x1="290.0" x2="290.0" y1="80" y2="248" stroke="#e7e7e7"/>
+<text x="290.0" y="268" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">100</text>
+<line x1="390.0" x2="390.0" y1="80" y2="248" stroke="#e7e7e7"/>
+<text x="390.0" y="268" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">200</text>
+<line x1="490.0" x2="490.0" y1="80" y2="248" stroke="#e7e7e7"/>
+<text x="490.0" y="268" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">300</text>
+<line x1="590.0" x2="590.0" y1="80" y2="248" stroke="#e7e7e7"/>
+<text x="590.0" y="268" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">400</text>
+<line x1="690.0" x2="690.0" y1="80" y2="248" stroke="#e7e7e7"/>
+<text x="690.0" y="268" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">500</text>
+<text x="178" y="106" font-size="13" fill="#191919" text-anchor="end" font-weight="400">2048 × 1088 (full)</text>
+<path d="M190 91h165.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-165.0z" fill="#257de0"/>
+<text x="367.0" y="106" font-size="13" fill="#191919" text-anchor="start" font-weight="600">169</text>
+<text x="178" y="148" font-size="13" fill="#191919" text-anchor="end" font-weight="400">1024 × 544</text>
+<path d="M190 133h330.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-330.0z" fill="#257de0"/>
+<text x="532.0" y="148" font-size="13" fill="#191919" text-anchor="start" font-weight="600">334</text>
+<text x="178" y="190" font-size="13" fill="#191919" text-anchor="end" font-weight="400">640 × 480 (fast)</text>
+<path d="M190 175h373.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-373.0z" fill="#257de0"/>
+<text x="575.0" y="190" font-size="13" fill="#191919" text-anchor="start" font-weight="600">377</text>
+<text x="178" y="232" font-size="13" fill="#191919" text-anchor="end" font-weight="400">512 × 272</text>
+<path d="M190 217h480.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-480.0z" fill="#257de0"/>
+<text x="682.0" y="232" font-size="13" fill="#191919" text-anchor="start" font-weight="600">484</text>
+<text x="440.0" y="290" font-size="12" fill="#666666" text-anchor="middle" font-weight="400">frames per second</text>
+</svg>
