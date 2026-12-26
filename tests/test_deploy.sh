@@ -176,7 +176,7 @@ check "nothing changed then" test "$before" = "$(files)"
 pwm=$dir/soc/fe20c000.pwm/pwm/pwmchip2/pwm1
 mkdir -p "$pwm"; echo 36667 > "$pwm/duty_cycle"; echo 1 > "$pwm/enable"
 line=$(sed -n "s/^ExecStopPost=-\/bin\/sh -c '\(.*\)'\$/\1/p" "$repo/deploy/turret.service")
-sh -c "$(sed "s#/sys/devices/platform/soc#$dir/soc#; s/\$\$/$/g" <<< "$line")"
+sh -c "$(sed "s#/sys/devices/platform/soc#$dir/soc#" <<< "$line" | tr -s '$')"  # $$ is systemd's $
 check "PWM off after a stop" test "$(cat "$pwm/duty_cycle" "$pwm/enable" | paste -sd' ')" = "0 0"
 
 # ---- the units are valid -------------------------------------------------
