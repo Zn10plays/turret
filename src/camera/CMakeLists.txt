@@ -1,5 +1,7 @@
-turret_module(camera camera.cpp basler_camera.cpp sim_camera.cpp camera_driver.cpp stereo_rig.cpp frame_hub.cpp)
-target_link_libraries(turret_camera PUBLIC turret_core)
+turret_module(camera camera.cpp basler_camera.cpp sim_camera.cpp sim_scene.cpp camera_driver.cpp stereo_rig.cpp frame_hub.cpp)
+target_link_libraries(turret_camera PUBLIC turret_core turret_calib)
+target_include_directories(turret_camera PRIVATE ${OpenCV_INCLUDE_DIRS})
+target_link_libraries(turret_camera PRIVATE opencv_core opencv_imgproc)   # sim_scene
 
 # Basler pylon SDK (optional). Without it BaslerCamera builds as a stub.
 set(TURRET_PYLON_FOUND OFF)

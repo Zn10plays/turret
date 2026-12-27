@@ -1,20 +1,25 @@
 #pragma once
-// Simulated cameras: a moon drifting over a noisy sky, on a sensor with the
-// size, ROI steps and frame rates of the acA2000-165um. A SimWorld holds the
-// plugged-in devices and the sync cable, and lets tests break things.
+// Simulated cameras on a sensor with the size, ROI steps and frame rates of the
+// acA2000-165um. A SimWorld holds the plugged-in devices and the sync cable, and
+// lets tests break things.
 //
-// Costs little CPU because every image is put together with memcpy.
+// They show a SimScene, which stays where it is when the gimbal turns, or
+// without one a moon drifting over a noisy sky.
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "turret/camera/camera_driver.h"
+#include "turret/camera/sim_scene.h"
+#include "turret/core/pose_history.h"
 
 namespace turret::camera {
 
@@ -32,6 +37,9 @@ public:
     void SetCableWired(bool wired);                            // default: wired
     // The simulator never runs faster than this, to spare the Pi. Default 30.
     void SetRateCap(double hz);
+    // Look at `scene` from a gimbal that is at pose() right now; without a pose
+    // it stays where it was last. Applies from the next start of a camera.
+    void SetScene(std::shared_ptr<const SimScene> scene, std::function<std::optional<Pose>()> pose);
 
     std::vector<CameraInfo> List() const;
     int open_count(const std::string& serial) const;  // successful opens so far
@@ -50,6 +58,8 @@ private:
     bool cable_ = true;
     double rate_cap_ = 30.0;
     uint64_t pulses_ = 0;         // edges seen on the cable
+    std::shared_ptr<const SimScene> scene_;
+    std::function<std::optional<Pose>()> pose_;
 };
 
 class SimCamera : public Camera {

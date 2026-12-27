@@ -22,6 +22,7 @@
 
 #include "turret/calib/calibration_service.h"
 #include "turret/camera/camera_manager.h"
+#include "turret/camera/sim_camera.h"
 #include "turret/core/commands.h"
 #include "turret/core/config.h"
 #include "turret/core/loan_broker.h"
@@ -51,6 +52,15 @@ constexpr auto kMotionStuck = std::chrono::seconds(5);
 int Usage(int code) {
     (code ? std::cerr : std::cout) << "usage: turretd --config FILE [--check] | --version\n";
     return code;
+}
+
+// Simulated cameras look at a scene that stays put while the gimbal turns.
+std::unique_ptr<camera::CameraDriver> MakeCameras(const CamerasConfig& cfg, const PoseHistory& poses) {
+    if (cfg.driver != "sim") return camera::MakeCameraDriver(cfg);
+    auto world = std::make_shared<camera::SimWorld>(cfg.sim_count);
+    world->SetScene(std::make_shared<camera::SimScene>(camera::SimScene::Default(camera::SimScene::DefaultLens())),
+                    [&poses] { return poses.Get(PoseHistory::Clock::now()); });
+    return std::make_unique<camera::SimDriver>(world);
 }
 
 // R2: drop the target, or lock on to what is under the crosshair.
@@ -90,7 +100,7 @@ int Run(const Config& cfg) {
     MotionCommandQueue commands;
     PoseHistory poses;
     WebSource web_source(cfg.motion.teleop, std::chrono::milliseconds(cfg.input.web_jog_timeout_ms));
-    camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state);
+    camera::CameraManager cameras(cfg.cameras, cfg.service.state_dir, state, MakeCameras(cfg.cameras, poses));
 
     CalibrationService calibration(cfg.cameras, state);
     Tracker tracker(cfg.track, {&cameras, &poses,

@@ -29,6 +29,9 @@ turret_test(calib_board LIBS turret_board opencv_imgproc opencv_imgcodecs)
 target_compile_definitions(test_calib_board PRIVATE TURRET_CALIBRATE="$<TARGET_FILE:turret_calibrate>")
 add_dependencies(test_calib_board turret_calibrate)
 turret_test(cameras LIBS turret_vision)
+turret_test(track_image LIBS turret_track)
+turret_test(track_filter LIBS turret_track)
+turret_test(track LIBS turret_track turret_motion)
 
 # Platform: loans, network, deployment
 turret_test(loan LIBS turret_core)
@@ -43,7 +46,7 @@ add_test(NAME "deploy: install, deploy, rollback"
 turret_test(web_server LIBS turret_web)
 
 # The real turretd with simulated hardware, one test per scenario
-foreach(scenario no_camera one_camera two_cameras stop motion fire loans position)
+foreach(scenario no_camera one_camera two_cameras stop motion fire track loans position)
   add_test(NAME "system: ${scenario}" COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/system_test.py
     $<TARGET_FILE:turretd> $<TARGET_FILE:turretctl> ${scenario})
 endforeach()

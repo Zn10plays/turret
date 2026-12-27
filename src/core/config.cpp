@@ -195,7 +195,6 @@ Config ParseConfig(const std::string& yaml, const std::string& base_dir) {
         s.Num("max_speed", t.max_speed, 0.01, 2);
         s.Num("coast_ms", t.coast_ms, 0, 1000);
         s.Num("reacquire_ms", t.reacquire_ms, 0, 10000);
-        s.Get("move_roi", t.move_roi);
         s.Done();
     }
     {
