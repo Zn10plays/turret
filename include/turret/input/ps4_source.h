@@ -95,12 +95,18 @@ public:
     // Returns an open, non-blocking evdev descriptor (and the device's name), or
     // -1 if there is no controller. Tests put a pipe here.
     using Finder = std::function<int(std::string* name)>;
+    // The same for the motion sensors that belong to an open controller. They
+    // report all the time, so their silence means that the link is gone. The
+    // buttons and sticks only report changes.
+    using SensorFinder = std::function<int(int gamepad_fd)>;
 
     Ps4Source(const TeleopConfig& teleop, MotionCommandQueue& commands, StateStore& state,
               Ps4Callbacks callbacks = {});
     ~Ps4Source() override;  // Stop()
 
-    void SetFinder(Finder finder, std::chrono::milliseconds rescan);  // before Start()
+    // Before Start().
+    void SetFinder(Finder finder, std::chrono::milliseconds rescan);
+    void SetSensorFinder(SensorFinder finder) { sensor_finder_ = std::move(finder); }
     void Start();
     void Stop();
 
@@ -109,9 +115,9 @@ public:
 
 private:
     void Loop();
-    void ReadDevice(int fd);  // until it disappears or Stop()
+    void ReadDevice(int fd, const std::string& name);  // until it disappears or Stop()
     void SyncFrom(int fd);
-    void PublishInput(bool connected);
+    void PublishInput(bool connected, bool fresh = true);  // not fresh: as if let go
     void PublishStatus(bool connected, const std::string& device);
     void Pressed(Ps4Pad::Button b);
     bool WaitStopped(std::chrono::milliseconds t);
@@ -121,8 +127,10 @@ private:
     StateStore& store_;
     const Ps4Callbacks callbacks_;
     Finder finder_;
+    SensorFinder sensor_finder_;
     std::chrono::milliseconds rescan_{1000};
     Ps4Pad pad_;  // controller thread only
+    bool late_ = false;  // so is this: what arrives now was pressed before a gap in the link
 
     std::mutex input_m_;  // Read() takes this: hold it only to copy
     SourceInput input_;

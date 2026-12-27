@@ -25,6 +25,14 @@ constexpr int kPollMs = 50;
 // The reading thread must have come round within this time for the sticks and
 // L2 to count, e.g. if a callback blocks it.
 constexpr auto kStale = milliseconds(250);
+// Out of range or an empty battery: Bluetooth takes many seconds to say so. The
+// motion sensors stop at once.
+constexpr auto kSilent = milliseconds(300);
+// Without motion sensors a stick or L2 counts this long after the last change.
+constexpr auto kUnchanged = milliseconds(1000);
+// After a gap, button presses from before it may still come in.
+constexpr auto kCatchUp = milliseconds(100);
+constexpr int kSensorLooks = 10;
 
 // L2 and R2 do not always come back to their very end, nor reach the other.
 constexpr double kTriggerDeadzone = 0.05, kTriggerFull = 0.95;
@@ -101,6 +109,48 @@ private:
     std::map<std::string, Stamp> others_;
     bool warned_ = false;
 };
+
+std::string Uniq(int fd) {
+    char text[256] = {};
+    return ::ioctl(fd, EVIOCGUNIQ(sizeof(text) - 1), text) < 0 ? "" : text;
+}
+
+// The driver gives all nodes of a controller its Bluetooth address.
+int FindMotionSensors(int gamepad_fd) {
+    const std::string address = Uniq(gamepad_fd);
+    if (address.empty()) return -1;
+    DIR* dir = ::opendir("/dev/input");
+    if (!dir) return -1;
+    int found = -1;
+    while (const dirent* e = ::readdir(dir)) {
+        const std::string file = e->d_name;
+        if (found >= 0 || file.rfind("event", 0) != 0) continue;
+        const int fd = ::open(("/dev/input/" + file).c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        char name[256] = {};
+        if (::ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0 && std::strstr(name, "Motion Sensors") &&
+            Uniq(fd) == address) {
+            found = fd;
+        } else {
+            ::close(fd);
+        }
+    }
+    ::closedir(dir);
+    return found;
+}
+
+// Empties `fd`. 1: there was something, 0: nothing, -1: the device is gone.
+int Drain(int fd) {
+    input_event events[64];
+    int result = 0;
+    for (int i = 0; i < 16; ++i) {
+        const ssize_t n = ::read(fd, events, sizeof(events));
+        if (n > 0) { result = 1; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        return n < 0 && errno == EAGAIN ? result : -1;
+    }
+    return result;
+}
 
 }  // namespace
 
@@ -216,7 +266,7 @@ void Ps4Pad::Reset() {
 Ps4Source::Ps4Source(const TeleopConfig& teleop, MotionCommandQueue& commands, StateStore& state,
                      Ps4Callbacks callbacks)
     : teleop_(teleop), commands_(commands), store_(state), callbacks_(std::move(callbacks)),
-      finder_(Ps4Finder()) {
+      finder_(Ps4Finder()), sensor_finder_(FindMotionSensors) {
     pad_.OnPress([this](Ps4Pad::Button b) { Pressed(b); });
 }
 
@@ -255,10 +305,10 @@ SourceInput Ps4Source::Read(Clock::time_point now) {
     return in;
 }
 
-void Ps4Source::PublishInput(bool connected) {
+void Ps4Source::PublishInput(bool connected, bool fresh) {
     SourceInput in;
     in.connected = connected;
-    if (connected) {
+    if (connected && fresh) {
         const double scale = pad_.down(Ps4Pad::Button::L1) ? teleop_.fine_scale : 1.0;
         in.yaw_vel = StickToVelocity(pad_.yaw(), teleop_.yaw, scale);
         in.pitch_vel = StickToVelocity(pad_.pitch(), teleop_.pitch, scale);
@@ -279,6 +329,7 @@ void Ps4Source::PublishStatus(bool connected, const std::string& device) {
 
 void Ps4Source::Pressed(Ps4Pad::Button b) {
     using B = Ps4Pad::Button;
+    if (late_ && b != B::Circle && b != B::Options) return;
     const auto push = [this](MotionCommand::Type type) {
         MotionCommand c;
         c.type = type;
@@ -313,7 +364,7 @@ void Ps4Source::Loop() {
         if (fd >= 0) {
             LOG_INFO("ps4") << "connected: " << name;
             PublishStatus(true, name);
-            ReadDevice(fd);
+            ReadDevice(fd, name);
             ::close(fd);
             pad_.Reset();
             PublishInput(false);
@@ -354,27 +405,61 @@ void Ps4Source::SyncFrom(int fd) {
     pad_.Sync(s);
 }
 
-void Ps4Source::ReadDevice(int fd) {
+void Ps4Source::ReadDevice(int fd, const std::string& name) {
     SyncFrom(fd);
     PublishInput(true);
     pollfd pfd{fd, POLLIN, 0};
     input_event events[64];
+    struct Closer {
+        int fd = -1;
+        ~Closer() { Close(); }
+        void Close() { if (fd >= 0) ::close(fd); fd = -1; }
+    } sensors;
+    int looks = 0;
+    bool beats = false, silent = false;
+    Clock::time_point last_sign = Clock::now(), look_at = last_sign, late_until{};
+    late_ = false;
     while (!stop_) {
+        if (sensors.fd < 0 && looks < kSensorLooks && Clock::now() >= look_at) {
+            sensors.fd = sensor_finder_(fd);  // may appear a little after the gamepad
+            look_at = Clock::now() + rescan_;
+            if (++looks == kSensorLooks && sensors.fd < 0) {
+                LOG_WARN("ps4") << "no motion sensors found, so a lost link can't be told from a stick held still: "
+                                   "what doesn't change counts for a second only";
+            }
+        }
         pfd.revents = 0;
         const int n = ::poll(&pfd, 1, kPollMs);
         if (n < 0 && errno != EINTR) return;
+        size_t count = 0;
         if (n > 0) {
             // Read before looking at POLLHUP: a last Disarm may still be in there.
             const ssize_t bytes = ::read(fd, events, sizeof(events));
             if (bytes == 0) return;
             if (bytes < 0 && errno != EAGAIN && errno != EINTR) return;
-            const size_t count = bytes > 0 ? static_cast<size_t>(bytes) / sizeof(input_event) : 0;
-            for (size_t i = 0; i < count; ++i) {
-                if (pad_.HandleEvent(events[i])) SyncFrom(fd);
-            }
-            if (count == 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) return;
+            count = bytes > 0 ? static_cast<size_t>(bytes) / sizeof(input_event) : 0;
         }
-        PublishInput(true);
+        const int sensed = sensors.fd >= 0 ? Drain(sensors.fd) : 0;
+        if (sensed > 0) beats = true;
+        if (sensed < 0) { sensors.Close(); beats = false; }
+
+        const auto now = Clock::now();
+        const bool sign = count > 0 || sensed > 0;
+        if (beats && sign && now - last_sign > kSilent) late_until = now + kCatchUp;
+        if (sign) last_sign = now;
+        late_ = now < late_until;
+        for (size_t i = 0; i < count; ++i) {
+            if (pad_.HandleEvent(events[i])) SyncFrom(fd);
+        }
+        if (n > 0 && count == 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))) return;
+
+        const bool was_silent = silent;
+        silent = beats && now - last_sign > kSilent;
+        if (silent != was_silent) {
+            PublishStatus(!silent, silent ? "" : name);
+            LOG_WARN("ps4") << (silent ? "no signal" : "signal is back");
+        }
+        PublishInput(!silent, beats || now - last_sign <= kUnchanged);
     }
 }
 

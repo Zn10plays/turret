@@ -36,6 +36,7 @@ struct Rig {
     MotionCommandQueue queue;
     StateStore state;
     std::atomic<int> next_fd{-1}, toggles{0}, snapshots{0}, tracks{0}, dx{0}, dy{0};
+    std::atomic<int> sensor_fd{-1};    // the read end, once
     int write_fd = -1;
     Ps4Source source{TeleopConfig{}, queue, state,
                      {[this] { ++toggles; }, [this](int x, int y) { dx += x; dy += y; },
@@ -43,6 +44,7 @@ struct Rig {
 
     Rig() {
         source.SetFinder([this](std::string* name) { *name = "fake"; return next_fd.exchange(-1); }, 20ms);
+        source.SetSensorFinder([this](int) { return sensor_fd.exchange(-1); });
         source.Start();
     }
     ~Rig() { source.Stop(); Unplug(); if (next_fd >= 0) ::close(next_fd); }
@@ -187,6 +189,70 @@ TEST_CASE("source: L2 goes to 0 when stale or unplugged") {
     r.Unplug();
     CHECK(Eventually([&] { return !r.Read().connected; }));
     CHECK(r.Read().trigger == 0);
+}
+
+// The motion sensors, which report all the time while the link is up.
+struct Sensors {
+    int fd = -1;
+    std::atomic<bool> up{true}, stop{false};
+    std::thread thread;
+    explicit Sensors(Rig& r) {
+        int fds[2];
+        REQUIRE(::pipe2(fds, O_NONBLOCK | O_CLOEXEC) == 0);
+        fd = fds[1];
+        r.sensor_fd = fds[0];
+        thread = std::thread([this] {
+            const input_event e = Ev(EV_MSC, MSC_TIMESTAMP, 1);
+            while (!stop) {
+                if (up && ::write(fd, &e, sizeof(e)) < 0) {}
+                std::this_thread::sleep_for(5ms);
+            }
+        });
+    }
+    ~Sensors() { stop = true; thread.join(); }
+};
+
+TEST_CASE("source: a lost link counts as gone, long before Bluetooth says so") {
+    Rig r;
+    Sensors s(r);
+    r.Plug();
+    r.Send(EV_ABS, ABS_Z, 255);
+    r.Send(EV_ABS, ABS_RX, 255);
+    REQUIRE(Eventually([&] { return r.Read().trigger == 1 && r.Read().moving(); }));
+    std::this_thread::sleep_for(1300ms);     // held perfectly still
+    REQUIRE(r.Read().trigger == 1);
+    REQUIRE(r.Read().moving());
+
+    s.up = false;
+    const auto t = Ps4Source::Clock::now();
+    REQUIRE(Eventually([&] { return !r.Read().connected; }));
+    CHECK(Ps4Source::Clock::now() - t < 600ms);
+    CHECK(r.Read().trigger == 0);
+    CHECK_FALSE(r.Read().moving());
+    CHECK(Eventually([&] { return !r.state.Get().ps4.connected; }));
+
+    // Pressed during the gap: only a disarm may come through afterwards.
+    r.Send(EV_KEY, BTN_SOUTH, 1);
+    r.Send(EV_KEY, BTN_EAST, 1);
+    s.up = true;
+    CHECK(Eventually([&] { return r.Read().connected && r.state.Get().ps4.connected; }));
+    CHECK(r.Commands(1) == std::vector{Type::Disarm});
+    std::this_thread::sleep_for(200ms);
+    r.Send(EV_KEY, BTN_SOUTH, 0);
+    r.Send(EV_KEY, BTN_SOUTH, 1);
+    CHECK(r.Commands(1) == std::vector{Type::Arm});
+}
+
+TEST_CASE("source: without motion sensors, what is held still expires") {
+    Rig r;
+    r.Plug();
+    r.Send(EV_ABS, ABS_Z, 255);
+    REQUIRE(Eventually([&] { return r.Read().trigger == 1; }));
+    std::this_thread::sleep_for(1200ms);
+    CHECK(r.Read().trigger == 0);
+    CHECK(r.Read().connected);
+    r.Send(EV_KEY, BTN_SOUTH, 1);            // after a rest, buttons work at once
+    CHECK(r.Commands(1) == std::vector{Type::Arm});
 }
 
 TEST_CASE("source: buttons and callbacks") {
