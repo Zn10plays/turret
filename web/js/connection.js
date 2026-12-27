@@ -58,10 +58,11 @@ export class Link extends EventTarget {
 
   isOpen() { return this.socket !== null && this.socket.readyState === 1; }
 
-  // False if it could not be handed to the socket.
+  // False if it could not be handed to the socket. With the time, so that the
+  // server can tell what was held up on the way and is out of date.
   send(message) {
     if (!this.isOpen()) return false;
-    try { this.socket.send(JSON.stringify(message)); return true; } catch { return false; }
+    try { this.socket.send(JSON.stringify({ ...message, t: Math.round(performance.now()) })); return true; } catch { return false; }
   }
 
   // Data waiting because the network is stuck.

@@ -87,10 +87,15 @@ Text frames, one JSON object each.
 Any message may carry a numeric `id` to get a `result`. `ok` means accepted, not
 finished. Camera and network results can arrive after later control results.
 
+Any message may also carry `t`, the time it was sent in ms, by any clock that runs evenly.
+What starts or moves something (`acquire`, `arm`, `home`, `goto`, `confirm_position`, `jog`,
+`aim`, `trigger`, `track`) is then refused if it was held up on the way for more than 300 ms.
+Send it: without it, an `arm` stuck in a bad network can undo a later stop.
+
 | Message | Needs control | Notes |
 |---|---|---|
 | `{"type":"disarm"}` | no | always accepted |
-| `{"type":"ping"}` | no | keeps the connection and control alive; send every 500 ms |
+| `{"type":"ping"}` | no | keeps the connection and control alive; send every 500 ms. A client that has pinged or steered and is then silent for 2 s is disconnected |
 | `{"type":"acquire","force":false}` | no | take control; `force` takes it from another browser |
 | `{"type":"release"}` | no | give control up |
 | `{"type":"jog","yaw":0.2,"pitch":0,"fine":false}` | yes | stick values -1..1, sent at 20 Hz while moving; the axis stops if none arrive for 300 ms |

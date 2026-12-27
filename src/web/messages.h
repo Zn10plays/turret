@@ -2,6 +2,7 @@
 // JSON <-> plain structs for the messages in docs/api.md.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,7 @@ struct ClientMessage {
                       Preset, PresetSave, PresetDelete, Snapshot, Hotspot };
     Type type = Type::Unknown;
     std::string id;             // as JSON, empty if the message had none
+    std::optional<double> sent_ms;   // by the sender's clock
     bool flag = false;          // force / fine / on
     double yaw = 0, pitch = 0;
     double x = 0, y = 0;        // full sensor pixels
@@ -27,6 +29,17 @@ struct ClientMessage {
     std::string name;           // camera or preset
     std::string action;         // calibrate
     camera::CameraSettings settings;
+
+    // Starts or continues something, so it must not be obeyed late.
+    bool MustBeOnTime() const {
+        switch (type) {
+            case Type::Acquire: case Type::Arm: case Type::Home: case Type::Goto:
+            case Type::ConfirmPosition: case Type::Aim: case Type::Track: return true;
+            case Type::Jog: return yaw != 0 || pitch != 0;
+            case Type::Trigger: return value > 0;
+            default: return false;
+        }
+    }
 };
 
 // False with *error if the message must not be acted on; type and id are still

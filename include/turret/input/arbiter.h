@@ -89,6 +89,7 @@ private:
     std::vector<Source> sources_;
     Clock::duration lost_timeout_;
     SourceId active_ = SourceId::None;
+    SourceId steered_for_ = SourceId::None;   // the tracker's person
     bool unattended_ = false;                  // armed with nobody active
     Clock::time_point unattended_since_{};
 };

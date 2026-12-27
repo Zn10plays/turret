@@ -31,6 +31,7 @@
 #include <map>
 
 #include "http_util.h"
+#include "lateness.h"
 #include "messages.h"
 #include "turret/core/log.h"
 #include "worker.h"
@@ -68,7 +69,8 @@ constexpr double kMessagesPerSecond = 200, kMessageBurst = 400;
 constexpr auto kRequestTimeout = 5s;
 constexpr auto kWriteTimeout = 10s;     // a client that takes nothing for this long
 constexpr auto kIdleTimeout = 10s;      // WebSocket: not even a pong
-constexpr auto kSilentTimeout = 2s;     // WebSocket: no message -> loses control
+constexpr auto kSilentTimeout = 2s;     // WebSocket: no message any more -> closed
+constexpr double kMaxLateMs = 300;      // commands older than this are not obeyed
 constexpr auto kVideoSlice = 200ms;     // how often video threads look for "cancelled"
 constexpr auto kFrameTimeout = 2s;      // GET /frame
 
@@ -577,9 +579,13 @@ struct Server::Impl::WsClient : Conn {
         impl.deps.source->ClientGone(id);
     }
     void Check(Clock::time_point now) override {
-        if (open && now - last_message > kSilentTimeout) LoseControl("went silent");
+        if (WentSilent(now)) return Kill();
         Conn::Check(now);
     }
+
+    // Closed, and not just out of control: what is still on its way must not be
+    // obeyed when it arrives. Clients that only listen or use the cameras may stay.
+    bool WentSilent(Clock::time_point now) const { return open && steers && now - last_message > kSilentTimeout; }
 
     void OnMessage(std::string_view text);
     void Control(const ClientMessage& m);
@@ -597,6 +603,8 @@ struct Server::Impl::WsClient : Conn {
     beast::flat_buffer buffer;
     bool open = false;
     Clock::time_point last_message{};
+    bool steers = false;    // has pinged, or sent something about the motion
+    Lateness lateness;
 
     double tokens = kMessageBurst;
     Clock::time_point tokens_at = Clock::now();
@@ -651,9 +659,9 @@ void Server::Impl::WsClient::OnMessage(std::string_view text) {
 
     const auto now = Clock::now();
     if (m.type != Type::Unknown) {
-        // What was buffered during an outage must not revive lost control.
-        if (now - last_message > kSilentTimeout) LoseControl("went silent");
+        if (WentSilent(now)) return Kill();
         last_message = now;
+        if (m.type < Type::Stream) steers = true;
         if (impl.deps.source) impl.deps.source->KeepAlive(id);
     }
     if (m.type == Type::Disarm) return Result(m.id, impl.deps.motion != nullptr, "motion is not available");
@@ -668,6 +676,10 @@ void Server::Impl::WsClient::OnMessage(std::string_view text) {
     if (!ok) {
         impl.Note(LogLevel::Warn, "invalid", "bad message from browser " + std::to_string(id) + ": " + error);
         return Result(m.id, false, error);
+    }
+    if (m.sent_ms && lateness.Of(*m.sent_ms, now) > kMaxLateMs && m.MustBeOnTime()) {
+        impl.Note(LogLevel::Warn, "late", "ignored commands from browser " + std::to_string(id) + " that arrived late");
+        return Result(m.id, false, "arrived too late, try again");
     }
     if (m.type >= Type::Stream) return Slow(m);
     Control(m);
@@ -703,9 +715,7 @@ void Server::Impl::WsClient::Control(const ClientMessage& m) {
     std::string error;
     if (m.type == Type::Track) {
         if (!impl.deps.tracker) return Result(m.id, false, "tracking is not available");
-        // Calibrating by motion, the tracker must only watch.
-        const bool steer = m.flag && impl.deps.state->Get().calibration.running.empty();
-        const bool ok = impl.deps.tracker->Lock(m.name, m.x, m.y, steer, &error);
+        const bool ok = impl.deps.tracker->Lock(m.name, m.x, m.y, m.flag, SourceId::Web, &error);
         return Result(m.id, ok, error);
     }
     if (m.type == Type::Crosshair || m.type == Type::Calibrate) {

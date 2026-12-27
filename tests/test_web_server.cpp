@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "../src/web/http_util.h"
+#include "../src/web/lateness.h"
 #include "../src/web/messages.h"
 #include "turret/web/server.h"
 
@@ -715,7 +716,7 @@ TEST_CASE("jog stops when messages stop") {
     CHECK_FALSE(rig.source.Read(Clock::now()).moving());
 }
 
-TEST_CASE("a silent client loses control, pings keep it") {
+TEST_CASE("a client that goes silent is closed, pings keep it") {
     Rig rig;
     Ws a(rig.port());
     CHECK(a.Do(R"("type":"acquire")") == "");
@@ -729,10 +730,58 @@ TEST_CASE("a silent client loses control, pings keep it") {
     while (rig.source.holder() == a.id && Clock::now() - start < 4s) a.Next(50ms);
     CHECK(Clock::now() - start > 1700ms);
     CHECK(Clock::now() - start < 2500ms);
-    a.Send(R"({"type":"jog","yaw":1,"pitch":0})");
-    CHECK(a.Do(R"("type":"arm")") == "error: take control first");
-    CHECK_FALSE(rig.source.Read(Clock::now()).moving());
+    // What it sent during an outage must do nothing any more.
+    a.Send(R"({"type":"acquire","force":false})");
+    a.Send(R"({"type":"arm"})");
+    while (!a.closed && Clock::now() - start < 6s) a.Next(50ms);
+    CHECK(a.closed);
+    CHECK(rig.source.holder() == 0);
+    for (const auto& c : rig.motion.Drain()) CHECK(c.type != Cmd::Arm);
+}
+
+TEST_CASE("a client that never said anything may just listen") {
+    Rig rig;
+    Ws a(rig.port());
+    const auto start = Clock::now();
+    while (Clock::now() - start < 3s) a.Next(50ms);
     CHECK_FALSE(a.closed);
+}
+
+TEST_CASE("commands that were held up on the way are not obeyed") {
+    Rig rig;
+    Ws a(rig.port());
+    const auto start = Clock::now();
+    const auto at = [&](int ago_ms) {      // some clock of its own
+        return ",\"t\":" + std::to_string(5000 + std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count() - ago_ms);
+    };
+    CHECK(a.Do("\"type\":\"ping\"" + at(0)) == "");
+    const std::string late = "error: arrived too late, try again";
+    CHECK(a.Do("\"type\":\"acquire\"" + at(900)) == late);
+    CHECK(rig.source.holder() == 0);
+    CHECK(a.Do("\"type\":\"acquire\"" + at(100)) == "");
+    CHECK(a.Do("\"type\":\"arm\"" + at(900)) == late);
+    CHECK(a.Do("\"type\":\"aim\",\"yaw\":0.1,\"pitch\":0" + at(900)) == late);
+    CHECK(a.Do("\"type\":\"trigger\",\"value\":1" + at(900)) == late);
+    CHECK(rig.source.Read(Clock::now()).trigger == 0);
+    CHECK(a.Do("\"type\":\"trigger\",\"value\":1" + at(0)) == "");
+    CHECK(rig.source.Read(Clock::now()).trigger == 1);
+    CHECK(a.Do("\"type\":\"trigger\",\"value\":0" + at(900)) == "");   // letting go always counts
+    CHECK(rig.source.Read(Clock::now()).trigger == 0);
+    CHECK(rig.motion.Drain().empty());
+    a.Send("{\"type\":\"disarm\"" + at(900) + "}");
+    CHECK(Eventually([&] { return Stopped(rig.motion); }));
+    CHECK(a.Do("\"type\":\"arm\",\"t\":\"x\"") == "error: 't' must be a number");
+}
+
+TEST_CASE("lateness finds its way back after the sender's clock stood still") {
+    using turret::web::Lateness;
+    Lateness l;
+    const Lateness::Clock::time_point t0{1000s};
+    CHECK(l.Of(0, t0) == 0);
+    CHECK(l.Of(1000, t0 + 1500ms) == 500);
+    double last = 0;
+    for (int i = 0; i < 50; ++i) last = l.Of(1000 + 500 * i, t0 + 2500ms + 500ms * i);   // 1.5 s behind from now on
+    CHECK(last == 0);
 }
 
 TEST_CASE("a queued command renews control, and a refusal shows as a fault") {

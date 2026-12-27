@@ -139,6 +139,10 @@ bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error)
     out->type = it->second;
     if (out->type == Type::Disarm) return true;
     if (!id_ok) { *error = "'id' must be a number"; return false; }
+    if (const json::value* t = o.if_contains("t")) {
+        out->sent_ms = GetNumber(*t);
+        if (!out->sent_ms) { *error = "'t' must be a number"; return false; }
+    }
 
     Fields f{o, {}};
     switch (out->type) {

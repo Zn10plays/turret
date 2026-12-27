@@ -72,7 +72,7 @@ void ToggleTrack(const StateStore& state, TrackerControl& tracker) {
         for (const CameraGeometry& g : s.calibration.cameras) {
             if (g.camera != camera.name) continue;
             std::string error;
-            if (!tracker.Lock(g.camera, g.crosshair_x, g.crosshair_y, true, &error))
+            if (!tracker.Lock(g.camera, g.crosshair_x, g.crosshair_y, true, SourceId::Ps4, &error))
                 LOG_WARN("ps4") << "can't lock on: " << error;
             return;
         }

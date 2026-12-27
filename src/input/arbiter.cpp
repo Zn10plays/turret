@@ -101,12 +101,20 @@ Arbiter::Decision Arbiter::Step(Clock::time_point now, const std::vector<SourceI
     for (size_t i = 0; i < sources_.size() && i < inputs.size(); ++i) {
         person = person || (inputs[i].connected && IsPerson(sources_[i].id));
     }
+    const auto here = [&](SourceId id) {
+        for (size_t i = 0; i < sources_.size() && i < inputs.size(); ++i) if (sources_[i].id == id) return inputs[i].connected;
+        return false;
+    };
     bool active_lost = false;
     for (size_t i = 0; i < sources_.size(); ++i) {
         Source& s = sources_[i];
         const SourceInput in = i < inputs.size() ? inputs[i] : SourceInput{};
         s.input = Cleaned(in);
-        s.connected = in.connected && (person || s.id != SourceId::Tracker);
+        s.connected = in.connected;
+        if (s.id == SourceId::Tracker) {
+            if (in.connected) steered_for_ = in.person;
+            s.connected = in.connected && (in.person == SourceId::None ? person : here(in.person));
+        }
         if (!s.connected) {
             s.input = {};
             s.neutral_seen = false;
@@ -120,8 +128,13 @@ Arbiter::Decision Arbiter::Step(Clock::time_point now, const std::vector<SourceI
     }
     if (active_lost) {
         d.brake = true;
-        // A tracker that is gone leaves the gimbal to the person who is there.
-        active_ = active_ == SourceId::Tracker ? ConnectedPerson() : SourceId::None;
+        // A tracker that is gone leaves the gimbal to its person. If it is the
+        // person who is gone, nobody is in control: someone else's controller may
+        // just be lying there.
+        active_ = active_ != SourceId::Tracker         ? SourceId::None
+                  : steered_for_ == SourceId::None     ? ConnectedPerson()
+                  : here(steered_for_)                 ? steered_for_
+                                                       : SourceId::None;
     }
 
     ReadTriggers(inputs, armed, &d);

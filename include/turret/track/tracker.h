@@ -43,7 +43,7 @@ public:
     void Start();
     void Stop();
 
-    bool Lock(const std::string& camera, double x, double y, bool steer, std::string* error) override;
+    bool Lock(const std::string& camera, double x, double y, bool steer, SourceId person, std::string* error) override;
     void Drop() override;
 
     SourceId id() const override { return SourceId::Tracker; }
@@ -80,6 +80,7 @@ private:
     uint64_t taken_ = 0;                     // target whose steering the motion thread ended
 
     std::atomic<uint64_t> steer_{0};         // the target the gimbal follows; 0 = watching only
+    std::atomic<SourceId> person_{SourceId::None};   // for whom
 
     std::mutex aim_m_;                       // Read() never waits for it
     Aim aim_;

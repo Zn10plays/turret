@@ -13,6 +13,7 @@ using std::chrono::milliseconds;
 constexpr auto kPublishEvery = milliseconds(50);
 constexpr auto kNoPose = milliseconds(100);      // gaps in the gimbal's position up to this are skipped
 constexpr auto kNoFrames = std::chrono::seconds(1);
+constexpr const char* kCalibrating = "only watching: move the gimbal by hand to calibrate";
 constexpr double kSteep = 0.22;                  // rev; near straight up the yaw axis can't follow
 constexpr double kCrosshairMargin = 16;          // pixels from the edge of the picture
 constexpr double kUnreached = 0.007;             // rev; the gimbal stops 0.01 before its travel limits
@@ -63,7 +64,7 @@ void Tracker::Stop() {
 // Requests (any thread)
 // ---------------------------------------------------------------------
 
-bool Tracker::Lock(const std::string& camera, double x, double y, bool steer, std::string* error) {
+bool Tracker::Lock(const std::string& camera, double x, double y, bool steer, SourceId person, std::string* error) {
     if (!config_.enabled) { *error = "tracking is switched off in the config"; return false; }
     if (camera != "left" && camera != "right") { *error = "no such camera"; return false; }
     if (!std::isfinite(x) || !std::isfinite(y)) { *error = "not a point in the picture"; return false; }
@@ -78,13 +79,16 @@ bool Tracker::Lock(const std::string& camera, double x, double y, bool steer, st
         *error = "this point is outside the picture";
         return false;
     }
-    const bool armed = s.motion.state == MotionState::Armed;
+    const char* no = s.motion.state != MotionState::Armed ? "only watching: the gimbal is not armed"
+                     : !s.calibration.running.empty()     ? kCalibrating
+                                                          : nullptr;
 
     std::lock_guard<std::mutex> l(m_);
     if (!running_) { *error = "the tracker is not running"; return false; }
     target_ = ++last_target_;
-    steer_ = steer && armed ? target_ : 0;
-    steering_message_ = steer && !armed ? "only watching: the gimbal is not armed" : "";
+    person_ = person;
+    steer_ = steer && !no ? target_ : 0;
+    steering_message_ = steer && no ? no : "";
     point_ = {x, y};
     camera_ = camera;
     last_frame_ = Clock::now();
@@ -145,6 +149,7 @@ SourceInput Tracker::Read(Clock::time_point now) {
         if (l) read_ = aim_;
     }
     in.connected = true;
+    in.person = person_;
     // Sources must be at rest once before they count.
     if (read_.target != target || rested_ != target) {
         rested_ = target;
@@ -278,6 +283,7 @@ void Tracker::Watch() {
         if (target_ && s.motion.state != MotionState::Armed) {
             EndSteering(target_, "only watching: the gimbal is not armed");
         }
+        if (target_ && !s.calibration.running.empty()) EndSteering(target_, kCalibrating);
         if (target_ && steer_ == target_ && now - last_frame_ > dry_) {
             EndSteering(target_, "no longer steering: no images");
         }

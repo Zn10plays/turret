@@ -359,6 +359,35 @@ TEST_CASE("a tracker that disappears leaves the gimbal to the person") {
     CHECK(r.armed);
 }
 
+TEST_CASE("the tracker stops when the person it works for leaves, whoever else is there") {
+    Rig r;                                 // the PS4 controller lies on the table, connected
+    r.ArmBy(SourceId::Web);
+    r.tracker.person = SourceId::Web;
+    r.Step();
+    AimAt(r.tracker, 0.1, 0);
+    REQUIRE(r.Run(1s).active == SourceId::Tracker);
+    SECTION("the other one leaves: nothing happens") {
+        r.ps4.connected = false;
+        CHECK(r.Run(10s).active == SourceId::Tracker);
+        CHECK(r.armed);
+    }
+    SECTION("its person leaves") {
+        r.web.connected = false;
+        const auto d = r.Step();
+        CHECK(d.brake);
+        CHECK(d.tracker_overridden);
+        CHECK(d.active == SourceId::None);
+        r.Run(4900ms);
+        CHECK(r.armed);
+        r.Run(200ms);
+        CHECK_FALSE(r.armed);
+    }
+    SECTION("the target is gone: its person has the gimbal") {
+        r.tracker = {};
+        CHECK(r.Step().active == SourceId::Web);
+    }
+}
+
 TEST_CASE("the tracker cannot arm") {
     Rig r;
     r.Step();

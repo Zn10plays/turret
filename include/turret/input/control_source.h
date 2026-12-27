@@ -21,6 +21,8 @@ struct SourceInput {
     double yaw = 0, pitch = 0;           // Nudge: difference; Aim: position
     double yaw_vel = 0, pitch_vel = 0;   // rev/s, already shaped
     double trigger = 0;      // 0 = released .. 1 = pressed. A tracker's is ignored.
+    // Tracker: the person it works for. It counts only while they are connected.
+    SourceId person = SourceId::None;
 
     bool moving() const {
         return kind == Kind::Aim || yaw_vel != 0.0 || pitch_vel != 0.0 ||
