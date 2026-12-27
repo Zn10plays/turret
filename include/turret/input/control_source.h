@@ -37,8 +37,9 @@ public:
     // Stale input must come back as zero velocity.
     // It is read once per cycle, so a Nudge can be handed over and forgotten.
     virtual SourceInput Read(Clock::time_point now) = 0;
-    // It was moving the gimbal and another source has taken over, or the gimbal
-    // was disarmed. Called by the motion thread: quick, no blocking.
+    // It was steering, or wanted to, and may not: another source has taken over
+    // or is moving, the gimbal is not armed, or the last person has left.
+    // Called by the motion thread: quick, no blocking.
     virtual void Overridden() {}
 };
 

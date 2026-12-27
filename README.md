@@ -9,11 +9,9 @@ Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 *The page in demo mode, locked on to a target.*
 
 > [!NOTE]
-> **Being built right now** (December 2026): tracking, and with it the calibration by
-> moving. Mouse aiming, firing and the checkerboard calibration are in, but were only
-> tested in simulation so far. Before the first
-> real use, do the [first power-up checks](docs/hardware.md#first-power-up). To see
-> tracking on simulated data, open the page with `?demo=track`.
+> **Not yet tried on the real turret** (December 2026): mouse aiming, firing, calibration
+> and tracking have only been tested in simulation. Before the first real use, do the
+> [first power-up checks](docs/hardware.md#first-power-up).
 > Taking over the project? Start with the [handoff page](HANDOFF.md).
 
 | | |
@@ -312,7 +310,17 @@ stateDiagram-v2
 ```
 
 - **Coast:** carries on along the predicted path.
-- **Search:** looks in a wider area.
+- **Search:** holds still and looks in a wider area.
+
+**To lock on,** click on the target or just beside it. The turret must already be armed,
+otherwise the tracker only watches until you click again. It also only watches when the
+crosshair is outside the picture, or when it points more than about 80° up or down.
+Moving the turret by hand ends the tracking movement.
+
+> [!WARNING]
+> If the target disappears, for example because a balloon popped, the search can find a
+> **similar object nearby and turn to it by itself**. Let go of the trigger as soon as you
+> lose the target.
 
 ### What stops it
 

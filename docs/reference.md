@@ -39,7 +39,6 @@ positions in turns (rev).
 | `track.latency_ms` | 12 | how far ahead to aim, on top of the measured delay |
 | `track.max_speed` | 0.5 | faster targets are dropped |
 | `track.coast_ms`, `reacquire_ms` | 250, 2000 | target out of sight: carry on this long, then search this long |
-| `track.move_roi` | false | shift the picture after the target |
 | `input.ps4_enabled` | true | |
 | `input.web_jog_timeout_ms` | 300 | |
 | `cameras.driver` | basler | `basler`, `sim`, `none` |

@@ -4,7 +4,7 @@ For whoever continues this project. The [README](README.md) explains what the tu
 and how to use it. This page says what the README doesn't: what has really been tested,
 why things are the way they are, and what to do next.
 
-*State of 26 December 2026, code at commit `b30dc74`. Update this page when something in
+*State of 26 December 2026, code at commit `06b6646`. Update this page when something in
 it changes.*
 
 **Contents:** [In short](#in-short) · [First hour](#your-first-hour) ·
@@ -15,12 +15,10 @@ it changes.*
 ## In short
 
 - One program, `turretd`, runs the motors, camera, trigger and web page. It is on
-  `master`, builds, and passes all 248 tests.
+  `master`, builds, and passes all 286 tests.
 - **Most of it has only run in simulation.** On the real turret, an earlier version
   streamed the camera and was armed and disarmed with the PS4 controller. Mouse aiming,
-  the trigger motor and calibration are newer than that.
-- **Tracking isn't on `master` yet.** It is nearly finished on a branch that exists only
-  on the Pi ([details](#1-finish-tracking)).
+  the trigger motor, calibration and tracking are newer than that.
 - The next big step is a careful first run on the real hardware.
 
 > [!WARNING]
@@ -38,7 +36,7 @@ it changes.*
    build/apps/turretd --config config/dev.yaml   # open http://<address>:8081
    ```
 
-3. Add `?demo=track` to the address to see how tracking will look on the page.
+3. Arm it, and lock on to one of the simulated balloons with the right mouse button.
 4. Read [Architecture](docs/development.md#architecture). `apps/turretd.cpp` connects all
    the parts, so it is the best file to start with.
 
@@ -53,8 +51,8 @@ it changes.*
 | Mouse aiming | yes | yes | **no** |
 | Trigger motor | yes | yes, with a fake PWM output | **no** |
 | Lens calibration with a checkerboard | yes | yes, with generated pictures | **no** |
-| Calibration by moving | yes, but needs tracking | yes | **no** |
-| Tracking | **no**, on a branch | being tested | **no** |
+| Calibration by moving | yes | each part, not yet together with the real tracker | **no** |
+| Tracking | yes | yes, 3 pixels off on average on a drifting balloon | **no** |
 | Start at boot, hotspot, borrowing the hardware | yes | yes, with fakes | **no**, never installed |
 | Two cameras | yes | yes | **no**, only one is fitted |
 
@@ -62,26 +60,13 @@ it changes.*
 
 In this order.
 
-### 1. Finish tracking
-
-The code is on the branch `wt/track`, in the folder `~/Desktop/turret-wt/track` on the Pi.
-**It is not on GitHub**, so copy it from there before you wipe the SD card. At the time of
-writing it is still being worked on: the whole-program test scenario `track` isn't
-committed yet.
-
-- Merge it into `master`, build, and run all tests.
-- Try it by hand with `config/dev.yaml`: the simulated camera shows targets to lock on to.
-- In the README, remove the "Being built right now" note.
-- `src/core/config.cpp` loses a setting on that branch. Compare it with the table in
-  [reference.md](docs/reference.md#all-settings).
-
-### 2. Have the safety-critical parts reviewed together
+### 1. Have the safety-critical parts reviewed together
 
 Motion, trigger and tracking were each tested, but nobody has yet reviewed how they work
 together. Look for ways the trigger could stay on, the turret could move when nobody asked, or
 the limits could be passed. Start with `src/motion/`, `src/input/` and `src/trigger/`.
 
-### 3. First run on the hardware
+### 2. First run on the hardware
 
 1. Run `deploy/setup-pi.sh --check`. The last check found the trigger's PWM output, the
    camera's USB rule and the processor speed setting missing. Then run it with `sudo` and
@@ -96,9 +81,12 @@ the limits could be passed. Start with `src/motion/`, `src/input/` and `src/trig
    40 %? If not, raise `trigger.min_duty`.
 5. Calibrate: checkerboard, then by moving, then the crosshair
    ([how](README.md#aim-and-calibration)).
-6. Track a balloon.
+6. Check the camera's time stamps: lock on to a fixed object **while disarmed** and turn the
+   turret by hand. `track.yaw` and `track.pitch` in the [status](docs/api.md) should stay nearly still. If they
+   swing along, the pictures are dated wrongly (`src/camera/basler_camera.cpp`).
+7. Track a balloon. If the turret trails behind it, raise `track.latency_ms`. If it runs ahead, lower it.
 
-### 4. Install it as a service
+### 3. Install it as a service
 
 `sudo deploy/install.sh`, then check a reboot, unplugging the camera, losing the
 controller, and [borrowing the hardware](docs/development.md#work-with-the-real-hardware).
@@ -121,6 +109,7 @@ Test the hotspot last and over a network cable, because it takes the Pi off the 
 | If yaw is turned by exactly 45° (or a multiple) while its power is off, the program can't notice | its limits are then off by the same angle, and the cables may be pulled. Look at the turret before arming ([why](docs/hardware.md#is-the-position-right)) |
 | The page doesn't know the lens distortion or tilt | what it draws is slightly off near the edges of the picture |
 | Firing without a live picture is allowed | see [open questions](#open-questions-for-the-owner) |
+| When a target is lost, the search can find a similar object and **turn to it by itself**, up to 2 s later | it never fires, but someone may still be holding the trigger. A smaller search area helps, but finds lost targets less often |
 | The page repeats "trigger pressed" every 100 ms. With the browser running on the busy Pi there were gaps of up to 256 ms | the trigger goes off after 300 ms. Use a browser on another computer |
 | Some motion, camera and installer tests failed when the Pi was very busy, and passed when repeated | the cause wasn't investigated. Repeat a failed test alone before you search for a bug |
 | The page was never opened in Chrome, Safari or on a real phone | the layout or mouse capture may differ |
@@ -150,14 +139,16 @@ Please don't undo these without knowing the reason.
    for the PS4 controller, whose user stands next to the turret.
 2. How far is the camera from the yaw and pitch axes? This matters for near targets and for the
    calibration by moving.
-3. Is there a photo of the turret for the README?
+3. After a lost target is found again, should the trigger have to be released before it can fire?
+   Suggestion: yes, because it may be a different object.
+4. Is there a photo of the turret for the README?
 
 ## The Pi as it is now
 
 - The code is in `~/Desktop/turret`. The service **isn't installed**, so `turretd` is started by
   hand with `sudo build/apps/turretd --config config/turret.yaml`. Before you rebuild there,
   check whether someone is using it: `pgrep -a turretd`.
-- **The SD card is 98 % full**, with about 580 MB free. A build folder needs about 180 MB.
+- The SD card is small (29 GB) and 78 % full. A build folder needs about 180 MB.
   Snapshots stop when less than 300 MB is free.
 - Building with several jobs at once can slow the Pi enough to make tests fail.
   `scripts/dev_build.sh` allows only one build at a time.
