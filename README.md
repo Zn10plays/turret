@@ -14,6 +14,7 @@ Raspberry Pi 4 and is controlled from a web page, a PS4 controller, or both.
 > tested in simulation so far. Before the first
 > real use, do the [first power-up checks](docs/hardware.md#first-power-up). To see
 > tracking on simulated data, open the page with `?demo=track`.
+> Taking over the project? Start with the [handoff page](HANDOFF.md).
 
 | | |
 |---|---|
@@ -391,6 +392,7 @@ No test touches the hardware. Building never disturbs the running service.
 
 | Read more | |
 |---|---|
+| [HANDOFF.md](HANDOFF.md) | taking over the project: what is tested, what comes next, known problems |
 | [docs/hardware.md](docs/hardware.md) | first power-up, motors, tuning, cameras |
 | [docs/reference.md](docs/reference.md) | every setting, how motion and limits work in detail |
 | [docs/development.md](docs/development.md) | architecture, adding features, updating the service |
