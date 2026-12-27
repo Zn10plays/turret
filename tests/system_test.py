@@ -358,7 +358,8 @@ def track():
 
     while abs(drifting()) > 0.015: time.sleep(0.02)
     lock(drifting(), 0.021)
-    w.until("on the drifting one", lambda s: s["track"]["state"] == "track" and miss(s) < 6)
+    # The pitch tells it from the one before, which the last status may still be about.
+    w.until("on the drifting one", lambda s: s["track"]["state"] == "track" and s["track"]["pitch"] > 0.0155 and miss(s) < 6)
     errors = []
     end = time.monotonic() + 8                   # turns round, and may pass behind the post
     while time.monotonic() < end:

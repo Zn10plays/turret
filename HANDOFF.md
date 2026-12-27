@@ -52,7 +52,7 @@ it changes.*
 | Trigger motor | yes | yes, with a fake PWM output | **no** |
 | Lens calibration with a checkerboard | yes | yes, with generated pictures | **no** |
 | Calibration by moving | yes | each part, not yet together with the real tracker | **no** |
-| Tracking | yes | yes, 3 pixels off on average on a drifting balloon | **no** |
+| Tracking | yes | yes, about 2 pixels off on average on a drifting balloon | **no** |
 | Start at boot, hotspot, borrowing the hardware | yes | yes, with fakes | **no**, never installed |
 | Two cameras | yes | yes | **no**, only one is fitted |
 
