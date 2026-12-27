@@ -13,6 +13,8 @@ constexpr auto kAcquireTime = std::chrono::milliseconds(700);
 constexpr auto kTooFastTime = std::chrono::milliseconds(100);
 constexpr double kPoseTiming = 0.0007;  // s, how well exposure and gimbal position go together
 constexpr double kFading = 2.0;         // 1/s, how fast a lost target is thought to stop
+constexpr double kSlowPictures = 0.02;  // s between pictures: time to search more places in each
+constexpr double kBefore = 0.1;         // s, see Follower::Before()
 constexpr double kVelocityStep = 0.01;  // s
 
 double Seconds(std::chrono::steady_clock::duration d) { return std::chrono::duration<double>(d).count(); }
@@ -31,6 +33,7 @@ void Follower::Start(Pixel point) {
     start_ = pixel_ = point;
     started_ = pose_known_ = confident_ = false;
     good_ = 0;
+    remembered_ = 0;
     width_ = height_ = confidence_ = 0;
     aim_.reset();
     message_.clear();
@@ -55,7 +58,27 @@ void Follower::Rebase(const CameraModel& model, const Pose& pose) {
     if (!p || !q) return;
     const Angles a = Near(model.WorldDirection(*p, now), now.yaw);
     const Angles b = Near(model.WorldDirection(*q, now), a.yaw);
+    remembered_ = 0;
     filter_.Move(a, {(b.yaw - a.yaw) / kVelocityStep, (b.pitch - a.pitch) / kVelocityStep});
+}
+
+void Follower::Remember(Clock::time_point t) {
+    past_[remembered_++ % past_.size()] = {t, filter_};
+}
+
+// Going behind something, the target seems to slow down and stop: what is still
+// visible of it does. So what counts is how it moved a moment earlier.
+void Follower::Before(Clock::time_point t) {
+    const size_t n = std::min(remembered_, past_.size());
+    for (size_t i = 1; i <= n; ++i) {
+        const Past& past = past_[(remembered_ - i) % past_.size()];
+        const double age = Seconds(t - past.time);
+        if (age < kBefore) continue;
+        if (age > 3 * kBefore) return;
+        filter_ = past.filter;
+        filter_.Predict(age);
+        return;
+    }
 }
 
 void Follower::Process(const Picture& p, const CameraModel& model) {
@@ -89,6 +112,10 @@ void Follower::Process(const Picture& p, const CameraModel& model) {
     filter_.Predict(dt, state_ == TrackState::Reacquire ? kFading : 0);
     const auto expected = model.Project(filter_.at(), {pose.yaw, pose.pitch});
     const bool found = expected && Measure(p, model, pose, *expected, dt);
+    if (state_ == TrackState::Track) {
+        if (found) Remember(p.time);
+        else Before(p.time);
+    }
     if (!found) {
         good_ = 0;
         confidence_ = 0;
@@ -126,7 +153,8 @@ bool Follower::Measure(const Picture& p, const CameraModel& model, const Pose& p
     // As far as it may have come in the meantime.
     double radius = 0;
     if (wide) radius = kTau * model.fx * std::min(3 * filter_.sigma(), 0.5) + 2 * image_.size();
-    const ImageTracker::Found f = image_.Find(p.image, expected.x - p.offset_x, expected.y - p.offset_y, radius);
+    const ImageTracker::Found f = image_.Find(p.image, expected.x - p.offset_x, expected.y - p.offset_y, radius,
+                                               dt > kSlowPictures ? 4 : 2);
     if (!f.ok) return false;
 
     const Pixel at{f.x + p.offset_x, f.y + p.offset_y};

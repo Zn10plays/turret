@@ -30,8 +30,8 @@ public:
     // nothing with any contrast.
     bool Start(const GrayImage& image, double x, double y);
     // Look around (x, y), where it should be now. radius > 0: also further
-    // away, a few places per call, so repeat it to cover everything.
-    Found Find(const GrayImage& image, double x, double y, double radius = 0);
+    // away, at so many places per call; repeat it to cover everything.
+    Found Find(const GrayImage& image, double x, double y, double radius = 0, int places = 2);
     // The last Find() was right: adapt to how the target looks now. `dt`:
     // seconds since the last picture.
     void Accept(const GrayImage& image, const Found& f, double dt);
@@ -52,7 +52,7 @@ private:
     double contrast_ = 0;         // sign only matters
     double aspect_ = 1;           // width / height
     bool has_outline_ = false;    // at the start: refuse look-alikes without one when searching
-    bool missed_ = false;         // not found where expected in the last picture
+    double outlined_ = 0;         // share of the last pictures in which it had one
     int step_ = 0;                // of the search
     bool larger_ = true;          // the other scale to try next; the same again after a success
     double unlearned_ = 0;        // seconds seen since the filter last learned

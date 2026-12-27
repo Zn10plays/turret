@@ -15,7 +15,6 @@ constexpr double kPlainSize = 40;        // pixels, assumed size of a target wit
 constexpr double kPsrLost = 6.5, kPsrSure = 14, kPsrFar = 9;
 constexpr double kClear = 0.8;
 constexpr double kDoubtful = 0.45;       // confidence: good enough to follow, not to learn from
-constexpr int kPlacesPerCall = 2;        // of a wider search
 constexpr double kScaleStep = 1.04;
 constexpr double kLearnEvery = 0.024;    // s; the target changes no faster, and it costs a transform
 
@@ -62,7 +61,8 @@ bool ImageTracker::Start(const GrayImage& image, double x, double y) {
         // A click may miss a small target by a few pixels.
         const double reach = std::clamp(12 / scale, 2.0, 20.0);
         const Blob b = blobs_.Find(window_, Window::kMid, Window::kMid, reach, 1);
-        if (!b.found || std::abs(b.contrast) < 1.25 * best) continue;
+        // At the edge of the picture it is rather the sky or a wall.
+        if (!b.found || b.cut_off || std::abs(b.contrast) < 1.25 * best) continue;
         best = std::abs(b.contrast);
         contrast_ = b.contrast;
         size_ = b.diameter() * scale;
@@ -73,6 +73,7 @@ bool ImageTracker::Start(const GrayImage& image, double x, double y) {
         by = window_.PictureY(b.y);
     }
     has_outline_ = size_ > 0;
+    outlined_ = has_outline_ ? 1 : 0;
     if (!has_outline_) {
         // A patch around the point then, large enough to have something in it to
         // recognise.
@@ -84,7 +85,6 @@ bool ImageTracker::Start(const GrayImage& image, double x, double y) {
     step_ = 0;
     grow_ = 1;
     unlearned_ = 0;
-    missed_ = false;
     Choose(image, bx, by);
     return true;
 }
@@ -114,6 +114,9 @@ ImageTracker::Found ImageTracker::Look(const GrayImage& image, double x, double 
         f.aspect = b.width / b.height;
         whole = std::abs(std::log(f.aspect / aspect_)) < 0.12 + 1.5 / std::min(b.width, b.height);
     }
+    // Without the outline it had, much else resembles it a little: the edge of
+    // what it goes behind, for one. Better to carry on as predicted then.
+    const bool sure = outlined_ < 0.5 || (same && whole) || f.confidence >= kClear;
     if (same && whole && has_outline_) {
         f.outline = true;
         f.x = window_.PictureX(b.x);
@@ -132,10 +135,7 @@ ImageTracker::Found ImageTracker::Look(const GrayImage& image, double x, double 
         if (f.partly || (same && has_outline_)) f.sigma += 0.05 * size_;
         if (same && has_outline_) f.confidence = std::min(f.confidence, kDoubtful);   // partly hidden
     }
-    // Without the outline it had, much else resembles it a little: the edge of
-    // what it went behind, for one. So it must be clearer to be found again.
-    const bool sure = f.outline || !has_outline_ || f.confidence >= kClear;
-    f.ok = far ? m.psr > kPsrFar && sure : f.confidence >= 0.2 && (sure || !missed_);
+    f.ok = sure && (far ? m.psr > kPsrFar : f.confidence >= 0.2);
     if (f.x < -0.25 * size_ || f.y < -0.25 * size_ || f.x > image.width + 0.25 * size_ || f.y > image.height + 0.25 * size_) f.ok = false;
     if (!f.ok) f.confidence = 0;
 
@@ -150,17 +150,16 @@ ImageTracker::Found ImageTracker::Look(const GrayImage& image, double x, double 
     return f;
 }
 
-ImageTracker::Found ImageTracker::Find(const GrayImage& image, double x, double y, double radius) {
+ImageTracker::Found ImageTracker::Find(const GrayImage& image, double x, double y, double radius, int places) {
     Found best = Look(image, x, y, false);
-    missed_ = !best.ok;
-    if (best.ok || radius <= 0) return best;
-    // Rings of overlapping windows around the expected place, a few per call.
+    if (best.ok || radius <= 0) { step_ = 0; return best; }
+    // Rings of overlapping windows around the expected place, from the inside.
     const double pitch = 0.45 * Window::kSize * std::clamp(size_ * ratio_, Window::kMinScale, Window::kMaxScale);
     const int rings = std::clamp(static_cast<int>(std::ceil(radius / pitch)), 1, 12);
-    const int places = 4 * rings * (rings + 1);
+    const int all = 4 * rings * (rings + 1);
     int looked = 0;
-    for (int tries = 0; tries < places && looked < kPlacesPerCall; ++tries) {
-        int i = step_++ % places, ring = 1;
+    for (int tries = 0; tries < all && looked < places; ++tries) {
+        int i = step_++ % all, ring = 1;
         while (i >= 8 * ring) i -= 8 * ring++;
         // Walk around the square ring.
         const int side = i / (2 * ring), along = i % (2 * ring) - ring;
@@ -181,6 +180,8 @@ void ImageTracker::Accept(const GrayImage& image, const Found& f, double dt) {
     // Things may turn round, but not as quickly as something passes in front.
     if (f.ok && f.aspect > 0) aspect_ *= std::pow(f.aspect / aspect_, Smooth(dt, 2.0));
     if (!f.ok || f.partly) return;
+    // Partly hidden (an outline of the wrong shape) says nothing about that.
+    if (f.outline || f.aspect == 0) outlined_ += Smooth(dt, 0.3) * ((f.outline ? 1 : 0) - outlined_);
     const bool due = unlearned_ >= kLearnEvery;    // before this picture: as in Look()
     unlearned_ += dt;
     const double before = size_;

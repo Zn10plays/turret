@@ -3,6 +3,7 @@
 // Off. Combines the image step with the filter of the target's direction. No
 // threads and no clock of its own: whoever has a picture calls Process().
 
+#include <array>
 #include <chrono>
 #include <optional>
 #include <string>
@@ -59,6 +60,8 @@ private:
     void Rebase(const CameraModel& model, const Pose& pose);
     void UpdateAim(const Picture& p, const CameraModel& model, const Pose& pose);
     void End(const std::string& why);
+    void Remember(Clock::time_point t);
+    void Before(Clock::time_point t);
 
     const TrackConfig config_;
     ImageTracker image_;
@@ -69,6 +72,9 @@ private:
     Pixel start_;
     bool started_ = false;            // the first picture has been taken
     int good_ = 0;                    // pictures in a row it was found in
+    struct Past { Clock::time_point time; DirectionFilter filter; };
+    std::array<Past, 32> past_;       // the filter after the last pictures with the target
+    size_t remembered_ = 0;
     Clock::time_point last_{}, since_{}, seen_{}, slow_{};   // picture, state, target, below max_speed
     CameraModel model_;
     Pose pose_;

@@ -51,7 +51,7 @@ private:
     void PaintBalloon(uint8_t* out, const Roi& roi, Angles gimbal, const Balloon& b, double seconds, double light) const;
     void PaintBoard(uint8_t* out, const Roi& roi, Angles gimbal, const Board& b, double light) const;
 
-    const CameraModel lens_;
+    CameraModel lens_;
     std::vector<uint8_t> noise_;     // 0..7
 };
 

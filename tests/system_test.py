@@ -6,7 +6,7 @@ it through the web API, as the page does. Python standard library only.
 
 Each scenario starts its own turretd on a free port, so they run in parallel.
 """
-import base64, concurrent.futures, http.client, json, os, signal, socket
+import base64, concurrent.futures, http.client, json, math, os, signal, socket
 import struct, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -328,6 +328,54 @@ def fire():
     return "aims, fires only when armed and pressed"
 
 
+def track():
+    """Lock on to balloons of the simulated scene and follow them (camera/sim_scene.cpp)."""
+    t = Turret(1)
+    w = Ws(t.port)
+    w.until("streaming", lambda s: s["vision"]["cameras"][1]["state"] == "streaming" and s["motion"]["state"] == "safe", 10)
+    crosshair = next((c["crosshair_x"], c["crosshair_y"]) for c in w.state["calibration"]["cameras"] if c["camera"] == "right")
+
+    def lock(yaw, pitch):                        # where the scene's lens shows this direction
+        m, px = w.state["motion"], 1455 * 2 * math.pi
+        x = 1023.5 + (yaw - m["yaw"]["position"] - 0.6 / 360) * px
+        y = 543.5 - (pitch - m["pitch"]["position"] + 0.4 / 360) * px
+        assert w.ask(type="track", camera="right", x=x, y=y, steer=True)["ok"]
+
+    def miss(s): return math.dist((s["track"]["x"], s["track"]["y"]), crosshair)
+
+    def drifting():
+        return 0.06 * math.sin(2 * math.pi * time.monotonic() / 16)
+
+    assert w.ask(type="acquire")["ok"]
+    lock(0.014, 0.012)                           # not armed: only looks
+    w.until("watching", lambda s: s["track"]["state"] == "track" and not s["track"]["steering"])
+    arm(w)
+    time.sleep(0.5)
+    assert abs(w.state["motion"]["yaw"]["position"]) < 0.001, "arming started a movement"
+    lock(0.014, 0.012)
+    w.until("on target", lambda s: s["track"]["steering"] and s["track"]["state"] == "track" and miss(s) < 3)
+    assert w.state["motion"]["yaw"]["position"] > 0.008 and w.state["motion"]["source"] == "tracker"
+
+    while abs(drifting()) > 0.015: time.sleep(0.02)
+    lock(drifting(), 0.021)
+    w.until("on the drifting one", lambda s: s["track"]["state"] == "track" and miss(s) < 6)
+    errors = []
+    end = time.monotonic() + 8                   # turns round, and may pass behind the post
+    while time.monotonic() < end:
+        time.sleep(0.05)
+        s = w.state
+        assert s["track"]["state"] != "off", s["track"]
+        assert s["motion"]["trigger"]["value"] == 0
+        if s["track"]["state"] == "track": errors.append(miss(s))
+    w.until("still on it", lambda s: s["track"]["steering"] and s["track"]["state"] == "track" and miss(s) < 8)
+    mean = sum(errors) / len(errors)
+    assert mean < 5, mean
+    jog(w, 0.3, 0.3, 0)
+    w.until("taken over", lambda s: s["motion"]["source"] == "web" and not s["track"]["steering"])
+    t.stop()
+    return f"{mean:.1f} pixels off on average"
+
+
 def loans():
     """turretctl borrow against the running service."""
     t = Turret(1)
@@ -358,7 +406,7 @@ def loans():
 
 
 SCENARIOS = {"no_camera": lambda: cameras(0), "one_camera": lambda: cameras(1), "two_cameras": lambda: cameras(2),
-             "stop": stop_under_load, "motion": motion, "fire": fire, "loans": loans, "position": position}
+             "stop": stop_under_load, "motion": motion, "fire": fire, "track": track, "loans": loans, "position": position}
 
 if __name__ == "__main__":
     wanted = sys.argv[3:] or list(SCENARIOS)

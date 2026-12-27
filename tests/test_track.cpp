@@ -255,6 +255,25 @@ TEST_CASE("a short while behind something") {
     CHECK(l.Miss(l.scene.balloons[0]) < (k.level > 200 ? 6 : 4));
 }
 
+TEST_CASE("the drifting balloon of the simulated scene, past its post") {
+    const int cycles = GENERATE(2, 7);
+    Loop l(SimScene::DefaultLens());
+    l.scene = SimScene::Default(l.model);
+    l.cycles_per_picture = cycles;
+    l.UseRealGimbal();
+    const auto& b = l.scene.balloons[1];
+    l.follower.Start(l.See(b));
+    REQUIRE(l.Until(TrackState::Track, 0.5));
+    while (l.t() < 16) {                       // all the way round
+        l.Cycle();
+        CAPTURE(cycles, l.t());
+        REQUIRE(l.follower.state() != TrackState::Off);
+    }
+    CAPTURE(cycles);
+    CHECK(l.follower.state() == TrackState::Track);
+    CHECK(l.Miss(b) < 6);
+}
+
 TEST_CASE("lost for good: first the aim rests, then it ends") {
     Loop l(SimScene::DefaultLens());
     l.scene.balloons = {Drifting(0.05)};
