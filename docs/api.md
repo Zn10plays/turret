@@ -23,6 +23,17 @@ turret through your browser. Requests without `Origin` (curl) are allowed.
 Errors have the body `{"ok":false,"error":"..."}`. One address may have 4 video
 streams open (8 in total); more get 503. The page may not use inline scripts.
 
+Each picture of `/stream` carries a header that tells what belongs to it, one line of JSON:
+
+```
+X-Frame: {"t":81234567.8,"roi":[704,304,640,480],"pose":[0.0123,-0.004],"box":[1010.0,540.5,42.0,60.0]}
+```
+
+`t`: exposure, on the clock of `state.t`. `roi`: x, y, width, height on the sensor.
+`pose`: yaw and pitch of the gimbal at that moment, rev; missing if the motors are not
+available. `box`: centre x, y, width and height of the tracked target; missing without one.
+A page should draw with these and not with the last `state`, which is of another moment.
+
 ## WebSocket `/ws`
 
 Text frames, one JSON object each.
@@ -31,9 +42,9 @@ Text frames, one JSON object each.
 
 `hello`, once: `{"type":"hello","client":7,"service":"turret","version":"..."}`
 
-`state`, 10 times a second:
+`state`, 20 times a second:
 ```json
-{"type":"state",
+{"type":"state","t":81234567.8,
  "motion":{"state":"safe","fault":"","loaned_to":"",
    "confirm_position":"","simulated":false,
    "source":"none","loop_hz":200.0,"loop_worst_ms":1.2,"overruns":0,
@@ -48,7 +59,7 @@ Text frames, one JSON object each.
    "preset":"fast","presets":["full","fast"],"last_snapshot":"",
    "cameras":[{"name":"left","state":"absent","error":"","model":"","serial":"",
      "sensor_width":0,"sensor_height":0,"roi":{"width":0,"height":0,"x":0,"y":0},
-     "exposure_us":0,"gain_db":0,"auto_exposure":false,"fps":0,"max_fps":0,
+     "exposure_us":0,"gain_db":0,"auto_exposure":false,"upside_down":false,"fps":0,"max_fps":0,
      "frame_rate_limit":0,"frames":0,"dropped":0}]},
  "track":{"enabled":true,"state":"off","steering":false,"message":"","camera":"right",
    "x":0,"y":0,"width":0,"height":0,"confidence":0,"yaw":0,"pitch":0,"fps":0,"latency_ms":0},
@@ -59,12 +70,14 @@ Text frames, one JSON object each.
  "network":{"available":false,"mode":"offline","ssid":"","signal":0,
    "addresses":[{"interface":"eth0","ip":"192.168.50.2"}]}}
 ```
+- `t`: when it was made, ms of the server's clock (runs evenly, starts anywhere)
 - `motion.state`: `unavailable`, `safe`, `armed`, `fault`, `on_loan`
 - `motion.confirm_position`: not empty = why the position must be confirmed before
   the gimbal can be armed
 - `motion.source`: `none`, `ps4`, `web`, `tracker`
 - `vision.mode`: `none`, `mono`, `stereo`; `vision.sync`: `none`, `cable`,
-  `software`, `not-synced`; camera `state`: `absent`, `idle`, `streaming`, `error`
+  `software`, `not-synced`; camera `state`: `absent`, `idle`, `streaming`, `error`;
+  `upside_down`: mounted so. Pictures and all positions are already turned upright
 - axis `control`: `hold`, `vel`, `goto`, `aim`; in `aim`, `target` is the aim point,
   which runs a little ahead of `position`
 - `motion.trigger`: `value` 0..1 as pressed, `duty` as sent to the motor, `source`
@@ -101,7 +114,7 @@ Send it: without it, an `arm` stuck in a bad network can undo a later stop.
 | `{"type":"jog","yaw":0.2,"pitch":0,"fine":false}` | yes | stick values -1..1, sent at 20 Hz while moving; the axis stops if none arrive for 300 ms |
 | `{"type":"aim","yaw":0.001,"pitch":0}` | yes | mouse movement: shifts the aim point by this many rev (right / up positive), at most 60 times a second. The gimbal follows; the aim point can only run ahead of it by `motion.aim_max_lead_rev` |
 | `{"type":"trigger","value":1}` | yes | 0..1; repeat every 100 ms while pressed, off after 300 ms without. Only acts while armed, and only after it was seen at 0 since arming |
-| `{"type":"track","camera":"right","x":900,"y":500,"steer":true}` | yes | follow what is at this point (full sensor pixels). Moving the gimbal by hand ends the steering |
+| `{"type":"track","camera":"right","x":900,"y":500,"steer":true,"taken":81234501.2}` | yes | follow what is at this point (full sensor pixels). `taken`, optional: the `t` of the picture it was chosen in, as the gimbal may have turned since. Moving the gimbal by hand ends the steering |
 | `{"type":"track_stop"}` | no | |
 | `{"type":"crosshair","camera":"right","x":1023.5,"y":543.5}` | yes | where the launcher points; saved |
 | `{"type":"calibrate","action":"start","camera":"right"}` | yes | calibration by motion: `start`, then `track` a fixed object, move the gimbal around, then `finish` (or `cancel`) |
@@ -110,7 +123,7 @@ Send it: without it, an `arm` stuck in a bad network can undo a later stop.
 | `{"type":"goto","yaw":0.1,"pitch":0}` | yes | revolutions |
 | `{"type":"confirm_position","yaw":0.1,"pitch":0}` | yes | the operator checked that these readings are right; ignored if the axes are elsewhere by now |
 | `{"type":"stream","on":true}` | no | cameras on/off |
-| `{"type":"camera","camera":"right","settings":{...}}` | no | any of `width height offset_x offset_y exposure_us gain_db frame_rate_hz auto_exposure`; `camera` "" = all |
+| `{"type":"camera","camera":"right","settings":{...}}` | no | any of `width height offset_x offset_y exposure_us gain_db frame_rate_hz auto_exposure upside_down`; `camera` "" = all. `upside_down` is saved for the next start and not part of presets |
 | `{"type":"preset","name":"fast"}` | no | |
 | `{"type":"preset_save","name":"x"}` / `preset_delete` | no | |
 | `{"type":"snapshot"}` | no | |

@@ -76,6 +76,7 @@ struct CameraStatus {
     RoiStatus roi;
     double exposure_us = 0, gain_db = 0;
     bool auto_exposure = false;
+    bool upside_down = false;    // mounted so; pictures and positions are turned upright
     double fps = 0, max_fps = 0, frame_rate_limit = 0;   // limit 0 = max
     uint64_t frames = 0, dropped = 0;
 };

@@ -1,17 +1,15 @@
 #include "turret/calib/calibration_file.h"
 
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <stdexcept>
 
-#include <fcntl.h>
-#include <unistd.h>
 #include <yaml-cpp/yaml.h>
+
+#include "turret/core/atomic_file.h"
 
 namespace turret {
 namespace {
@@ -92,6 +90,7 @@ std::string ToYaml(const StoredCalibration& c) {
         "# changes, and rewrites the file when it has news of its own (your comments go).\n"
         "# All positions are full sensor pixels, whatever part of the picture is used.\n"
         "serial: " + std::string(serial.c_str()) + "\n";
+    if (c.upside_down) y += "upside_down: true   # mounted so; positions are those in the picture turned upright\n";
     if (c.width > 0) y += "sensor: {width: " + std::to_string(c.width) + ", height: " + std::to_string(c.height) + "}\n";
     if (const auto& l = c.lens) {
         y += "lens:\n  fx: " + Format("%.3f", l->fx) + "\n  fy: " + Format("%.3f", l->fy) + "\n";
@@ -140,8 +139,13 @@ StoredCalibration LoadCalibration(const std::string& path, std::vector<std::stri
     part([&] {
         if (std::filesystem::file_size(path) > kMaxFileBytes) throw std::runtime_error("the file is far too big");
         const YAML::Node doc = YAML::LoadFile(path);
-        CheckMap(doc, "the file", {"serial", "sensor", "lens", "mount", "crosshair"}, problems);
+        CheckMap(doc, "the file", {"serial", "upside_down", "sensor", "lens", "mount", "crosshair"}, problems);
         c.serial = Text(doc["serial"]);
+        part([&] {
+            const YAML::Node n = doc["upside_down"];
+            if (n && !YAML::convert<bool>::decode(n, c.upside_down))
+                throw std::runtime_error("upside_down must be true or false");
+        });
         part([&] {
             const YAML::Node n = doc["sensor"];
             if (!n) return;
@@ -164,30 +168,16 @@ StoredCalibration LoadCalibration(const std::string& path, std::vector<std::stri
 
 bool SaveCalibration(const std::string& path, const StoredCalibration& c, std::string* error) {
     const std::string text = ToYaml(c);
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-
     std::vector<std::string> mistakes;
     LoadCalibration(path, &mistakes);
+    std::error_code ec;
     if (!mistakes.empty())
         std::filesystem::copy_file(path, path + ".bad", std::filesystem::copy_options::overwrite_existing, ec);
 
-    const std::string tmp = path + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    bool ok = fd >= 0;
-    if (ok) {
-        errno = 0;
-        ok = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fsync(fd) == 0;
-        const int saved = errno ? errno : ENOSPC;
-        ::close(fd);
-        errno = saved;
-    }
-    if (ok) ok = ::rename(tmp.c_str(), path.c_str()) == 0;
-    if (!ok) {
-        *error = "cannot write " + path + ": " + std::strerror(errno);
-        if (fd >= 0) ::unlink(tmp.c_str());
-    }
-    return ok;
+    std::string why;
+    if (WriteFileAtomic(path, text, &why)) return true;
+    *error = "cannot write " + path + ": " + why;
+    return false;
 }
 
 CameraModel ApplyCalibration(CameraModel m, const StoredCalibration& c, std::vector<std::string>* problems) {
@@ -225,6 +215,19 @@ CameraModel ApplyCalibration(CameraModel m, const StoredCalibration& c, std::vec
         else problems->push_back("crosshair: outside the sensor, not used");
     }
     return m;
+}
+
+void TurnCalibration(StoredCalibration* c, int width, int height) {
+    c->upside_down = !c->upside_down;
+    if (c->width > 0) { width = c->width; height = c->height; }
+    if (auto& l = c->lens) {
+        if (l->cx) l->cx = width - 1 - *l->cx;
+        if (l->cy) l->cy = height - 1 - *l->cy;
+        l->distortion[2] = -l->distortion[2];
+        l->distortion[3] = -l->distortion[3];
+    }
+    if (c->mount) c->mount->roll = std::remainder(c->mount->roll + 180, 360);
+    if (c->crosshair) c->crosshair = Pixel{width - 1 - c->crosshair->x, height - 1 - c->crosshair->y};
 }
 
 std::string Today() {

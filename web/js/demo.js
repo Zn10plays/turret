@@ -14,8 +14,8 @@ const CLIENT_TIMEOUT_MS = 2000;
 const SENSOR = { w: 2048, h: 1088 };
 const FOCAL = 1455;            // the 8 mm lens, in sensor pixels
 const WIRE_MS = 8;             // a message, one way
-const VIDEO_LAG_MS = 100;
-const VIDEO_FRAME_MS = 66;
+const VIDEO_LAG_MS = 60;
+const VIDEO_FRAME_MS = 33;
 const LEAD = 0.08;
 const ME = 7;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -65,7 +65,7 @@ class Axis {
 
 class DemoCamera {
   constructor(name, present) {
-    Object.assign(this, { name, present, roi: { width: 640, height: 480, x: 704, y: 304 }, exposure: 2000, gain: 0, auto: false, limit: 0, frames: 0, dropped: 0 });
+    Object.assign(this, { name, present, roi: { width: 640, height: 480, x: 704, y: 304 }, exposure: 2000, gain: 0, auto: false, limit: 0, frames: 0, dropped: 0, turned: false });
   }
   maxFps() { return Math.min(1e6 / this.exposure, 1 / (this.roi.height * 5.4e-6 + 5e-5)); }
   fps() { return this.limit > 0 ? Math.min(this.limit, this.maxFps()) : this.maxFps(); }
@@ -80,6 +80,7 @@ class DemoCamera {
     if (s.exposure_us !== undefined) this.exposure = clamp(s.exposure_us, 28, 1e6);
     if (s.gain_db !== undefined) this.gain = clamp(s.gain_db, 0, 18);
     if (s.auto_exposure !== undefined) this.auto = s.auto_exposure;
+    if (s.upside_down !== undefined) this.turned = s.upside_down;
     if (s.frame_rate_hz !== undefined) this.limit = Math.max(0, s.frame_rate_hz);
   }
   status(on) {
@@ -87,7 +88,7 @@ class DemoCamera {
     return { name: this.name, state: !here ? 'absent' : on ? 'streaming' : 'idle', error: '', model: here ? 'acA2000-165um' : '',
       serial: here ? (this.name === 'right' ? '21720592' : '21720593') : '', sensor_width: here ? SENSOR.w : 0, sensor_height: here ? SENSOR.h : 0,
       roi: here ? { ...this.roi } : { width: 0, height: 0, x: 0, y: 0 }, exposure_us: this.exposure, gain_db: this.gain,
-      auto_exposure: this.auto, fps: here && on ? this.fps() - Math.random() * 0.4 : 0, max_fps: here ? this.maxFps() : 0,
+      auto_exposure: this.auto, upside_down: this.turned, fps: here && on ? this.fps() - Math.random() * 0.4 : 0, max_fps: here ? this.maxFps() : 0,
       frame_rate_limit: this.limit, frames: Math.round(this.frames), dropped: this.dropped };
   }
 }
@@ -136,7 +137,7 @@ export class DemoBackend {
     }
     if (sc === 'lost') setTimeout(() => this.drop(1e9), 1500);
     setInterval(() => this.#tick(), TICK_MS);
-    setInterval(() => this.#publish(), 100);
+    setInterval(() => this.#publish(), 50);
     setInterval(() => this.log(Math.random() < 0.8 ? 'info' : 'warn', 'gimbal', `loop ok, worst cycle ${(1 + Math.random()).toFixed(1)} ms`), 9000);
   }
 
@@ -169,7 +170,11 @@ export class DemoBackend {
     const cam = this.cameras.find((c) => c.name === name);
     const draw = () => {
       if (this.scenario === 'novideo') { onEnd('server answered 503'); return; }
-      if (cam.present && this.streaming && this.online) { this.#paint(node, cam, performance.now() - VIDEO_LAG_MS); onFrame(); }
+      if (cam.present && this.streaming && this.online) {
+        const at = performance.now() - VIDEO_LAG_MS;
+        this.#paint(node, cam, at);
+        onFrame(this.#note(cam, at));
+      }
     };
     setTimeout(draw);
     const timer = setInterval(draw, VIDEO_FRAME_MS);
@@ -406,7 +411,7 @@ export class DemoBackend {
     const armed = this.state === 'armed';
     const count = this.cameras.filter((c) => c.present).length;
     const stereo = count === 2;
-    this.#emit({ type: 'state',
+    this.#emit({ type: 'state', t: performance.now(),
       motion: { state: this.state, fault: this.fault, loaned_to: this.state === 'on_loan' ? 'balance_test' : '', confirm_position: this.confirm, simulated: true, source: this.source,
         loop_hz: there ? 199.6 + Math.random() * 0.6 : 0, loop_worst_ms: there ? 1.1 + Math.random() * 0.4 : 0, overruns: 0,
         yaw: this.yaw.status(there, armed), pitch: this.pitch.status(there, armed), trigger: this.#triggerStatus(armed) },
@@ -468,6 +473,15 @@ export class DemoBackend {
     const lens = this.#lens();
     this.yaw.aim(c.yaw - Math.atan(lens.ray[0]) / (2 * Math.PI));
     this.pitch.aim(c.pitch + Math.atan(lens.ray[1]) / (2 * Math.PI));
+  }
+  #note(cam, at) {
+    const { roi } = cam;
+    const pose = this.#poseAt(at);
+    const t = this.track;
+    const c = t.state === 'off' ? null : this.#seen(t.target, at);
+    const wide = t.state === 'reacquire' ? 1.8 : 1;
+    return { t: at, roi: [roi.x, roi.y, roi.width, roi.height], pose: [pose.yaw, pose.pitch],
+      ...(c ? { box: [c.x, c.y, 2 * c.r * wide, 2.3 * c.r * wide] } : {}) };
   }
   #trackStatus() {
     const t = this.track;

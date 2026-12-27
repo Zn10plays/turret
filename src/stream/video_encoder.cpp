@@ -62,12 +62,14 @@ void VideoEncoder::Encode(size_t i, const camera::Frame& frame) {
     }
     auto bytes = std::make_shared<std::vector<unsigned char>>();
     if (!cv::imencode(".jpg", img, *bytes, {cv::IMWRITE_JPEG_QUALITY, quality_})) return;
+    std::string note = note_ ? note_(channels_[i].name, frame) : "";   // the name never changes
     {
         std::lock_guard<std::mutex> lock(mutex_);
         ++encoded_;
         Channel& c = channels_[i];
         if (c.viewers == 0) return;  // left meanwhile; keep no old image
         c.latest.data = std::move(bytes);
+        c.latest.note = std::move(note);
         ++c.latest.seq;
     }
     cv_.notify_all();

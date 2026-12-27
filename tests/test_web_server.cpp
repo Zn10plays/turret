@@ -80,6 +80,7 @@ struct FakeVideo : camera::VideoFeed {
         }
         std::this_thread::sleep_for(10ms);
         out->seq = after + 1;
+        out->note = after == 0 ? "" : R"({"t":1})";
         out->data = std::make_shared<std::vector<unsigned char>>(50000, static_cast<unsigned char>('A' + after % 26));
         return true;
     }
@@ -373,15 +374,16 @@ TEST_CASE("message validation") {
              R"({"type":"camera","camera":"up","settings":{"width":1}})", R"({"type":"camera","camera":"","settings":{}})",
              R"({"type":"camera","camera":"","settings":{"width":1.5}})", R"({"type":"camera","camera":"","settings":{"width":1e300}})",
              R"({"type":"camera","camera":"","settings":{"width":-1}})", R"({"type":"camera","camera":"","settings":{"bogus":1}})",
-             R"({"type":"camera","camera":"","settings":{"auto_exposure":1}})", R"({"type":"arm"} x)"})
+             R"({"type":"camera","camera":"","settings":{"auto_exposure":1}})",
+             R"({"type":"camera","camera":"","settings":{"upside_down":"yes"}})", R"({"type":"arm"} x)"})
         { INFO(bad); CHECK_FALSE(parse(bad)); CHECK_FALSE(e.empty()); }
     CHECK_FALSE(parse(std::string(5000, '[')));
     CHECK_FALSE(parse(R"({"type":"arm","x":)" + std::string(20, '[') + std::string(20, ']') + "}"));
     CHECK(parse(R"({"type":"disarm","id":"x","yaw":{}})"));
     CHECK(m.type == T::Disarm);
-    CHECK(parse(R"({"type":"camera","camera":"right","settings":{"width":640,"offset_x":-1,"exposure_us":1500.5,"auto_exposure":false}})"));
+    CHECK(parse(R"({"type":"camera","camera":"right","settings":{"width":640,"offset_x":-1,"exposure_us":1500.5,"auto_exposure":false,"upside_down":true}})"));
     CHECK((m.settings.width == 640 && m.settings.offset_x == -1 && m.settings.exposure_us == 1500.5));
-    CHECK((m.settings.auto_exposure == false && !m.settings.height));
+    CHECK((m.settings.auto_exposure == false && !m.settings.height && m.settings.upside_down == true));
 }
 
 // --- HTTP ------------------------------------------------------------------
@@ -547,7 +549,7 @@ TEST_CASE("video stream and single frames") {
         }
         CHECK(got.find("multipart/x-mixed-replace; boundary=frame") != std::string::npos);
         CHECK(got.find("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 50000\r\n\r\nAAAA") != std::string::npos);
-        CHECK(got.find("AAAA\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 50000\r\n\r\nBBBB") != std::string::npos);
+        CHECK(got.find("AAAA\r\n--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 50000\r\nX-Frame: {\"t\":1}\r\n\r\nBBBB") != std::string::npos);
         CHECK(rig.video.viewers == 1);
     }
     CHECK(Eventually([&] { return rig.video.viewers == 0; }));
@@ -631,8 +633,8 @@ TEST_CASE("hello, state and logs") {
     const auto start = Clock::now();
     for (int i = 0; i < 10; ++i) REQUIRE_FALSE(a.NextOf("state").empty());
     const auto took = Clock::now() - start;
-    CHECK(took > 700ms);
-    CHECK(took < 1800ms);
+    CHECK(took > 350ms);   // one every 50 ms
+    CHECK(took < 900ms);
 
     Ws b(rig.port());
     CHECK(b.id > a.id);
@@ -952,8 +954,8 @@ TEST_CASE("state arrives without gaps while others are slow") {
         last = Clock::now();
     }
     CHECK(gap < 500ms);
-    CHECK(last - start > 2500ms);
-    CHECK(last - start < 3600ms);
+    CHECK(last - start > 1250ms);
+    CHECK(last - start < 1900ms);
 }
 
 TEST_CASE("blocked logging holds up neither state nor a stop") {

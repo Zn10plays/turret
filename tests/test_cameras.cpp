@@ -12,6 +12,8 @@
 
 #include "turret/camera/camera_manager.h"
 #include "turret/camera/sim_camera.h"
+#include "turret/camera/upright_camera.h"
+#include "turret/stream/frame_note.h"
 
 using namespace turret;
 using namespace turret::camera;
@@ -352,6 +354,137 @@ TEST_CASE("settings are validated") {
     CHECK(Eventually([&] { return !t.right().auto_exposure && t.right().exposure_us == 700; }));
 }
 
+namespace {
+
+// Gives out one picture whose pixels say where on the sensor they are.
+struct NumberedCamera : Camera {
+    CameraConfig c;
+    CameraLimits l;
+    FrameCallback cb;
+    std::vector<uint8_t> pixels;
+    NumberedCamera() {
+        l.width_max = 64; l.height_max = 40;
+        l.width_min = l.width_inc = l.offset_x_inc = 16;
+        l.height_min = l.height_inc = l.offset_y_inc = 2;
+    }
+    static uint8_t At(int x, int y) { return static_cast<uint8_t>((x * 7 + y * 31) % 251); }
+    void Shoot(size_t stride) {
+        const Roi r = c.roi;
+        pixels.assign(stride * r.height, 255);
+        for (int y = 0; y < r.height; ++y)
+            for (int x = 0; x < r.width; ++x) pixels[y * stride + x] = At(r.offset_x + x, r.offset_y + y);
+        Frame f;
+        f.data = pixels.data(); f.size = pixels.size(); f.stride = stride;
+        f.width = r.width; f.height = r.height; f.offset_x = r.offset_x; f.offset_y = r.offset_y;
+        f.pixel_format = "Mono8";
+        cb(f);
+    }
+    bool Open() override { return true; }
+    void Close() override {}
+    bool IsOpen() const override { return true; }
+    bool IsRemoved() const override { return false; }
+    std::string last_error() const override { return "inner"; }
+    bool Configure(const CameraConfig& n) override { c = n; c.roi = FitRoi(n.roi, l); return true; }
+    CameraConfig config() const override { return c; }
+    bool Start(FrameCallback f) override { cb = std::move(f); return true; }
+    void Stop() override {}
+    bool IsGrabbing() const override { return cb != nullptr; }
+    bool SetRoiOffset(int x, int y) override { c.roi.offset_x = x; c.roi.offset_y = y; return true; }
+    bool SetExposure(double) override { return true; }
+    bool SetGain(double) override { return true; }
+    bool SoftwareTrigger() override { return true; }
+    CameraInfo info() const override { return {}; }
+    double ResultingFrameRate() const override { return 0; }
+    int SensorWidth() const override { return l.width_max; }
+    int SensorHeight() const override { return l.height_max; }
+    CameraLimits limits() const override { return l; }
+    CameraReadings Readings() const override { return {}; }
+};
+
+}  // namespace
+
+TEST_CASE("a camera mounted upside down gives upright pictures and positions") {
+    auto owned = std::make_unique<NumberedCamera>();
+    NumberedCamera& inner = *owned;
+    UprightCamera cam(std::move(owned));
+    CameraConfig c;
+    c.roi = {32, 10, 16, 4};
+    c.upside_down = GENERATE(false, true);
+    REQUIRE(cam.Configure(c));
+    Roi r = cam.config().roi;
+    CHECK((r.width == 32 && r.height == 10 && r.offset_x == 16 && r.offset_y == 4));
+    CHECK(inner.c.roi.offset_y == (c.upside_down ? 26 : 4));
+    std::vector<Frame> got;
+    REQUIRE(cam.Start([&](const Frame& f) { got.push_back(f); }));
+    const auto right = [&](const Frame& f) {
+        bool ok = f.valid();
+        for (int y = 0; ok && y < f.height; ++y)
+            for (int x = 0; ok && x < f.width; ++x) {
+                const int sx = f.offset_x + x, sy = f.offset_y + y;
+                ok = f.data[y * f.stride + x] ==
+                     (c.upside_down ? NumberedCamera::At(63 - sx, 39 - sy) : NumberedCamera::At(sx, sy));
+            }
+        return ok;
+    };
+    inner.Shoot(32);
+    CHECK(right(got.at(0)));
+    CHECK((got[0].offset_x == 16 && got[0].offset_y == 4));
+    REQUIRE(cam.SetRoiOffset(0, 8));
+    r = cam.config().roi;
+    CHECK((r.offset_x == 0 && r.offset_y == 8));
+    inner.Shoot(48);   // padded rows
+    CHECK(right(got.at(1)));
+    CHECK((got[1].offset_x == 0 && got[1].offset_y == 8));
+    if (c.upside_down) CHECK(right(got[0]) == true);   // a held picture is not overwritten
+}
+
+TEST_CASE("formats that cannot be turned are refused") {
+    UprightCamera cam(std::make_unique<NumberedCamera>());
+    CameraConfig c;
+    c.pixel_format = "Mono12p";
+    CHECK(cam.Configure(c));
+    c.upside_down = true;
+    CHECK_FALSE(cam.Configure(c));
+    CHECK(cam.last_error().find("Mono12p") != std::string::npos);
+}
+
+TEST_CASE("upside down is kept for the next start, and apart from presets") {
+    Rigged t(1);
+    REQUIRE(t.Streams(1));
+    std::string e;
+    CameraSettings s;
+    s.offset_x = 160; s.offset_y = 100;
+    REQUIRE(t.m->ApplySettings("right", s, &e));
+    REQUIRE(t.m->SavePreset("mine", &e));
+    REQUIRE(Eventually([&] { return t.right().roi.offset_x == 160; }));
+    CameraSettings turn;
+    turn.upside_down = true;
+    REQUIRE(t.m->ApplySettings("right", turn, &e));
+    REQUIRE(Eventually([&] { return t.right().upside_down; }));
+    // The same part of the sensor, seen the other way round.
+    CHECK((t.right().roi.offset_x == 2048 - 640 - 160 && t.right().roi.offset_y == 1088 - 480 - 100));
+    CHECK(t.v().preset == "mine");
+    CHECK_FALSE(t.left().upside_down);
+    CHECK(t.Streams(1));
+    REQUIRE(t.m->ApplyPreset("fast", &e));
+    REQUIRE(Eventually([&] { return t.v().preset == "fast"; }));
+    CHECK(t.right().upside_down);
+
+    t.m.reset();
+    t.Start();
+    REQUIRE(t.Streams(1));
+    CHECK(t.right().upside_down);
+    turn.upside_down = false;
+    REQUIRE(t.m->ApplySettings("", turn, &e));
+    CHECK(Eventually([&] { return !t.right().upside_down; }));
+
+    t.m.reset();
+    std::ofstream(t.dir.path + "/state/cameras.yaml") << "right: [";
+    t.Start();
+    REQUIRE(t.Streams(1));
+    CHECK_FALSE(t.right().upside_down);
+}
+
 TEST_CASE("live changes and bursts") {
     Rigged t(1);
     REQUIRE(t.Streams(1));
@@ -500,6 +633,7 @@ TEST_CASE("browser video") {
     Rigged t(1, false);
     t.cfg.default_preset = "full";
     t.cfg.view_max_width = 512;
+    t.cfg.view_fps = 15;
     t.Start();
     REQUIRE(t.Streams(1));
     Jpeg j;
@@ -679,4 +813,20 @@ TEST_CASE("cameras switched off in the config") {
     m.Reclaim();
     m.SetStreaming(true);
     m.NudgeRoi(1, 1);
+}
+
+TEST_CASE("each picture of the live view says when and where it was taken") {
+    Rigged t(1, false);
+    t.m = std::make_unique<CameraManager>(t.cfg, t.dir.path + "/state", t.state, std::make_unique<SimDriver>(t.world), t.timing);
+    t.m->SetVideoNote([](const std::string& camera, const Frame& f) {
+        return camera + stream::FrameNote(f, Pose{0.25, -0.125, 0, 0}, stream::TargetBox{1000, 500.5, 40, 30});
+    });
+    t.m->Start();
+    t.m->AddViewer("right");
+    Jpeg j;
+    REQUIRE(t.m->WaitNext("right", 0, 5000, &j));
+    CHECK(j.note.find("right{\"t\":") == 0);
+    CHECK(j.note.find(R"(,"roi":[704,304,640,480],"pose":[0.250000,-0.125000],"box":[1000.0,500.5,40.0,30.0]})") != std::string::npos);
+    CHECK(stream::FrameNote({}, std::nullopt, std::nullopt) == R"({"t":0.0,"roi":[0,0,0,0]})");
+    CHECK(stream::FrameNote({}, Pose{std::nan(""), 0, 0, 0}, std::nullopt) == R"({"t":0.0,"roi":[0,0,0,0]})");
 }

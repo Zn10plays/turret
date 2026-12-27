@@ -69,9 +69,9 @@ struct CamerasConfig {
     double pixel_um = 5.5;              // acA2000-165um
     std::string calibration_dir;        // from service.state_dir; empty = not saved
     // Browser view
-    double view_fps = 15.0;
+    double view_fps = 60.0;
     int view_max_width = 1024;
-    int jpeg_quality = 80;
+    int jpeg_quality = 70;
     // Snapshots
     std::string snapshot_dir = "snapshots";
     int snapshot_min_free_mb = 300;     // refuse to save below this much free disk

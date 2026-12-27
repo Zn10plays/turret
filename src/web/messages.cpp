@@ -1,7 +1,9 @@
 #include "messages.h"
 
 #include <boost/json.hpp>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <optional>
 
@@ -85,7 +87,8 @@ void ParseSettings(const json::object& o, Fields* f, camera::CameraSettings* out
         else if (k == "gain_db") number(kv, -100, &out->gain_db);
         else if (k == "frame_rate_hz") number(kv, 0, &out->frame_rate_hz);
         else if (k == "auto_exposure" && kv.value().is_bool()) out->auto_exposure = kv.value().get_bool();
-        else if (k == "auto_exposure") f->Fail(k, "true or false");
+        else if (k == "upside_down" && kv.value().is_bool()) out->upside_down = kv.value().get_bool();
+        else if (k == "auto_exposure" || k == "upside_down") f->Fail(k, "true or false");
         else if (f->error.empty()) f->error = "unknown camera setting";
     }
     if (o.empty() && f->error.empty()) f->error = "'settings' is empty";
@@ -105,6 +108,7 @@ json::object CameraJson(const CameraStatus& c) {
             {"sensor_width", c.sensor_width}, {"sensor_height", c.sensor_height},
             {"roi", {{"width", c.roi.width}, {"height", c.roi.height}, {"x", c.roi.offset_x}, {"y", c.roi.offset_y}}},
             {"exposure_us", Num(c.exposure_us)}, {"gain_db", Num(c.gain_db)}, {"auto_exposure", c.auto_exposure},
+            {"upside_down", c.upside_down},
             {"fps", Num(c.fps)}, {"max_fps", Num(c.max_fps)}, {"frame_rate_limit", Num(c.frame_rate_limit)},
             {"frames", c.frames}, {"dropped", c.dropped}};
 }
@@ -149,7 +153,10 @@ bool ParseMessage(std::string_view text, ClientMessage* out, std::string* error)
         case Type::Acquire: out->flag = f.Bool("force", false); break;
         case Type::Aim: out->yaw = f.Number("yaw"); out->pitch = f.Number("pitch"); break;
         case Type::Trigger: out->value = f.Number("value"); break;
-        case Type::Track: out->flag = f.Bool("steer", true); [[fallthrough]];
+        case Type::Track:
+            out->flag = f.Bool("steer", true);
+            if (o.contains("taken")) out->taken_ms = f.Number("taken");
+            [[fallthrough]];
         case Type::Crosshair: out->name = f.Camera(); out->x = f.Number("x"); out->y = f.Number("y"); break;
         case Type::Calibrate:
             out->action = f.Text("action");
@@ -221,7 +228,10 @@ StateParts StateJson(const SystemState& s, const NetworkStatus& n) {
         {"addresses", std::move(addresses)}};
 
     StateParts out;
-    out.head = "{\"type\":\"state\",\"motion\":" + json::serialize(motion) + ",\"ps4\":" + json::serialize(ps4) +
+    const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    char made[32];
+    std::snprintf(made, sizeof made, "%.1f", now);
+    out.head = std::string("{\"type\":\"state\",\"t\":") + made + ",\"motion\":" + json::serialize(motion) + ",\"ps4\":" + json::serialize(ps4) +
                ",\"vision\":" + json::serialize(vision) + ",\"track\":" + json::serialize(track) +
                ",\"calibration\":" + json::serialize(calibration);
     out.tail = ",\"network\":" + json::serialize(network) + "}";

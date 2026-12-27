@@ -47,6 +47,9 @@ struct CameraConfig {
     Roi roi;
     int binning_h = 1;
     int binning_v = 1;
+    // Turn images and positions by 180 degrees. Done by UprightCamera; the
+    // implementations themselves ignore it.
+    bool upside_down = false;
 
     // Exposure / gain. NaN-like negative values mean "leave as is".
     double exposure_us = 2000.0;

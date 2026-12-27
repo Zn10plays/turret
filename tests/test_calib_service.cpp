@@ -355,8 +355,11 @@ TEST_CASE("service: calibration by motion from start to file") {
         CHECK(says("click a still object"));
 
         // What is no use is not collected, and the operator is told why.
-        Show(s, looks, 0.4);
-        CHECK(says("too fast"));
+        // Again and again: it is only said for 2 s, and a busy disk can take longer.
+        CHECK(Wait([&] {
+            Show(s, looks, 0.4);
+            return status().message.find("too fast") != std::string::npos;
+        }));
         Show(s, looks, 0.02, 0.2);
         CHECK(says("not sure of this object"));
         s.Observe({"left", {}, {1000, 500}, 1});
@@ -520,4 +523,64 @@ TEST_CASE("service: used from many threads, callers never wait for the calculati
         Problems(dir.File("calibration/123.yaml"), &c);
         return c.crosshair && c.crosshair->x == 777 && c.lens && c.lens->source == "motion" && c.mount;
     }));
+}
+
+TEST_CASE("turning a calibration describes the same view") {
+    CameraModel start = CameraModel::FromLens(2048, 1088, 8, 5.5);
+    StoredCalibration c;
+    c.lens = LensCalibration{1467, 1466, 1032, 537, {-0.12, 0.05, 0.0013, -0.0012, 0.001}, "board", 0.2, ""};
+    c.mount = MountCalibration{-1.2, 1.5, 1.3, ""};
+    c.crosshair = Pixel{1100, 500};
+    std::vector<std::string> problems;
+    const CameraModel before = ApplyCalibration(start, c, &problems);
+    TurnCalibration(&c, 2048, 1088);
+    const CameraModel after = ApplyCalibration(start, c, &problems);
+    CHECK(problems.empty());
+    CHECK(c.upside_down);
+    CHECK(std::abs(c.mount->roll) > 178);
+    for (const Pixel p : {Pixel{100, 80}, Pixel{1900, 300}, Pixel{700, 1000}, before.crosshair}) {
+        const Vec3 a = before.PixelToHead(p), b = after.PixelToHead({2047 - p.x, 1087 - p.y});
+        for (int i = 0; i < 3; ++i) CHECK(a[i] == Approx(b[i]).margin(1e-9));
+    }
+    CHECK(after.crosshair.x == 947);
+    TurnCalibration(&c, 2048, 1088);
+    CHECK_FALSE(c.upside_down);
+    CHECK(c.mount->roll == Approx(1.3));
+    CHECK(c.lens->distortion[2] == 0.0013);
+}
+
+TEST_CASE("service: the calibration follows when the camera is turned") {
+    TempDir dir;
+    StateStore state;
+    const CamerasConfig cfg = Cams(dir);
+    const std::string path = CalibrationPath(cfg.calibration_dir, "123");
+    fs::create_directories(cfg.calibration_dir);
+    Write(path, std::string(kBoardFile) + "crosshair: {x: 1100, y: 500}\n");
+    VisionStatus v = Vision("123");
+    state.SetVision(v);
+    state.SetMotion(Motors());
+    {
+        CalibrationService s(cfg, state);
+        CHECK(s.ModelFor("right").crosshair.x == 1100);
+        std::string error;
+        REQUIRE(s.StartMotion("right", &error));
+        v.cameras[1].upside_down = true;
+        state.SetVision(v);
+        REQUIRE(Wait([&] { return s.ModelFor("right").crosshair.x == 947; }));
+        CHECK(s.ModelFor("right").cx == 2047 - 1032);
+        CHECK(Wait([&] { return state.Get().calibration.running.empty(); }));
+        REQUIRE(s.SetCrosshair("right", 900, 600, &error));
+        CHECK(Wait([&] { return Read(path).find("900.00") != std::string::npos; }));
+        CHECK_THAT(Read(path), ContainsSubstring("upside_down: true"));
+    }
+    {
+        CalibrationService s(cfg, state);   // already turned
+        CHECK(s.ModelFor("right").crosshair.x == 900);
+        CHECK(s.ModelFor("right").cx == 2047 - 1032);
+    }
+    // Nothing known yet: the file still says how the pictures are turned.
+    fs::remove(path);
+    CalibrationService s(cfg, state);
+    CHECK_THAT(Read(path), ContainsSubstring("upside_down: true"));
+    CHECK(s.ModelFor("right").crosshair.x == 1023.5);
 }

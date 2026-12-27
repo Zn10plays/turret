@@ -22,7 +22,8 @@ function indexOf(bytes, pattern, end) {
 export class PartReader {
   #buffer = new Uint8Array(256 * 1024);
   #size = 0;
-  // Returns the images completed by this chunk.
+  // Returns the pictures completed by this chunk: {bytes, note}. The note is what
+  // the server says about it (docs/api.md), or null.
   push(chunk) {
     if (this.#size + chunk.length > this.#buffer.length) {
       const bigger = new Uint8Array(Math.max(this.#buffer.length * 2, this.#size + chunk.length));
@@ -43,30 +44,33 @@ export class PartReader {
       if (!(length > 0)) throw new Error('the video stream is damaged');
       const start = head + END_OF_HEAD.length;
       if (this.#size < start + length) return images;
-      images.push(this.#buffer.slice(start, start + length));
+      let note = null;
+      try { note = JSON.parse(/x-frame: *(.+)/i.exec(text)?.[1] ?? 'null'); } catch { /* a picture without one */ }
+      images.push({ bytes: this.#buffer.slice(start, start + length), note });
       this.#buffer.copyWithin(0, start + length, this.#size);
       this.#size -= start + length;
     }
   }
 }
 
-// onFrame() after each picture drawn; onEnd(reason) once, unless closed.
+// onFrame(note) after each picture drawn; onEnd(reason) once, unless closed.
 export function openMjpeg(camera, { onFrame, onEnd }) {
   const node = document.createElement('canvas');
   node.width = node.height = 1;
   node.setAttribute('role', 'img');
   node.setAttribute('aria-label', `Live view, ${camera} camera`);
   const abort = new AbortController();
+  const ink = node.getContext('2d', { alpha: false });
 
-  async function draw(bytes) {
+  async function draw({ bytes, note }) {
     const picture = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
     if (!abort.signal.aborted) {
       if (node.width !== picture.width || node.height !== picture.height) {
         node.width = picture.width;
         node.height = picture.height;
       }
-      node.getContext('2d').drawImage(picture, 0, 0);
-      onFrame();
+      ink.drawImage(picture, 0, 0);
+      onFrame(note);
     }
     picture.close();
   }

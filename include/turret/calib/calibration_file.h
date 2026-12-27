@@ -3,6 +3,9 @@
 // number. Written by turretd and turret_calibrate, or by hand:
 //
 //   serial: "21720592"
+//   upside_down: true                       # mounted so (left out if not): all
+//                                           #   positions are those in the picture
+//                                           #   after turning it upright
 //   sensor: {width: 2048, height: 1088}     # full sensor
 //   lens:                                   # full sensor pixels
 //     fx: 1455                              # only fx is needed:
@@ -44,6 +47,7 @@ struct MountCalibration {
 
 struct StoredCalibration {
     std::string serial;
+    bool upside_down = false;
     int width = 0, height = 0;             // 0 = not given
     std::optional<LensCalibration> lens;
     std::optional<MountCalibration> mount;
@@ -63,6 +67,10 @@ bool SaveCalibration(const std::string& path, const StoredCalibration& c, std::s
 // `start` (lens or guess, for the size of this camera's sensor) with everything
 // that is known put in. What doesn't fit this camera is left out and reported.
 CameraModel ApplyCalibration(CameraModel start, const StoredCalibration& c, std::vector<std::string>* problems);
+
+// The same calibration for pictures turned by 180 degrees. width, height: of the
+// sensor, in case the calibration doesn't say.
+void TurnCalibration(StoredCalibration* c, int width, int height);
 
 std::string Today();   // 2026-12-26
 

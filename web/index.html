@@ -38,11 +38,7 @@
       <path class="over" d="M-13 0h8M5 0h8M0 -13v8M0 5v8"/><circle class="dot" r="1.5"/>
     </g>
   </svg>
-  <svg id="reticle" viewBox="-40 -40 80 80" hidden>
-    <path class="under" d="M-20.2 -7.4A21.5 21.5 0 0 1 -7.4 -20.2M7.4 -20.2A21.5 21.5 0 0 1 20.2 -7.4M20.2 7.4A21.5 21.5 0 0 1 7.4 20.2M-7.4 20.2A21.5 21.5 0 0 1 -20.2 7.4"/>
-    <path class="over" d="M-20.2 -7.4A21.5 21.5 0 0 1 -7.4 -20.2M7.4 -20.2A21.5 21.5 0 0 1 20.2 -7.4M20.2 7.4A21.5 21.5 0 0 1 7.4 20.2M-7.4 20.2A21.5 21.5 0 0 1 -20.2 7.4"/>
-  </svg>
-  <svg id="edge" viewBox="-40 -40 80 80" hidden><path class="under" d="M-6 -14L8 0L-6 14"/><path class="over" d="M-6 -14L8 0L-6 14"/></svg>
+  <svg id="behind" viewBox="-40 -40 80 80" hidden><circle class="under" r="7"/><circle class="over" r="7"/></svg>
 </div>
 
 <div id="hud">
@@ -59,7 +55,7 @@
     <button id="slow" type="button" aria-pressed="false">Slow</button>
   </div>
   <div id="thumbs-right">
-    <button id="lock" type="button" aria-pressed="false" aria-label="Follow what is under the reticle"><svg class="icon"><use href="#i-lock"></use></svg></button>
+    <button id="lock" type="button" aria-pressed="false" aria-label="Lock on to what is under the crosshair"><svg class="icon"><use href="#i-lock"></use></svg></button>
     <button id="fire" type="button">Fire</button>
   </div>
 </div>
@@ -86,14 +82,14 @@
   <section id="panel-system" aria-label="System" hidden><h2>System</h2></section>
   <section id="panel-help" aria-label="Keys" hidden><h2>Keys</h2>
     <dl class="keys">
-      <dt><kbd>Click</kbd></dt><dd>Steer with the mouse</dd>
-      <dt><kbd>Left button</kbd></dt><dd>Fire</dd>
-      <dt><kbd>Right button</kbd> <kbd>T</kbd></dt><dd>Follow what is under the reticle, or drop it</dd>
+      <dt><kbd>Click</kbd></dt><dd>Take the mouse: it turns the turret</dd>
+      <dt><kbd>Left button</kbd> <kbd>T</kbd></dt><dd>Lock on to what is under the crosshair, or let it go</dd>
+      <dt><kbd>Right button</kbd></dt><dd>Fire, as long as it is held</dd>
       <dt><kbd>Wheel</kbd></dt><dd>Zoom</dd>
       <dt><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></dt><dd>Steer, also with the arrows</dd>
       <dt><kbd>Shift</kbd></dt><dd>Slow and precise</dd>
       <dt><kbd>H</kbd></dt><dd>Home</dd>
-      <dt><kbd>E</kbd> hold</dt><dd>Arm</dd>
+      <dt><kbd>E</kbd> hold</dt><dd>Arm, and take the mouse</dd>
       <dt><kbd>Space</kbd></dt><dd>STOP: motors and trigger off</dd>
       <dt><kbd>Esc</kbd></dt><dd>Free the mouse; if it is free, STOP</dd>
       <dt><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></dt><dd>Camera, aim, system</dd>

@@ -15,7 +15,7 @@ positions in turns (rev).
 |---|---|---|
 | `service.name` | turret | shown on the page |
 | `service.loan_socket` | none | for `turretctl borrow`; also stops a second instance |
-| `service.state_dir` | none | presets, calibration, last position |
+| `service.state_dir` | none | presets, which camera is upside down (`cameras.yaml`), calibration, last position |
 | `service.network_control` | false | hotspot switch on the page |
 | `motion.driver` | moteus | `moteus`, `sim`, `none` |
 | `motion.yaw.*`, `motion.pitch.*` | see file | `motor_id`, `can_bus`, `direction`, `min_rev`, `max_rev`, `max_speed`, `accel_limit`, `goto_speed`, `max_torque`, `gear_ratio` (motor turns per turn of the axis), `starts_near_zero` (trust the position after power-up) |
@@ -51,7 +51,7 @@ positions in turns (rev).
 | `cameras.hotplug_poll_s` | 2 | |
 | `cameras.lens_mm` | 0 | focal length printed on the lens; used until the camera is calibrated, 0 = unknown |
 | `cameras.pixel_um` | 5.5 | size of a pixel on the sensor |
-| `cameras.view_fps`, `view_max_width`, `jpeg_quality` | 15, 1024, 80 | browser video only |
+| `cameras.view_fps`, `view_max_width`, `jpeg_quality` | 60, 1024, 70 | browser video only; fewer pictures or a lower quality for a slow Wi-Fi |
 | `cameras.snapshot_dir`, `snapshot_min_free_mb` | snapshots, 300 | |
 | `web.enabled`, `bind`, `port`, `root` | true, 0.0.0.0, 8080, web | |
 
@@ -100,8 +100,11 @@ never moves the other axis.
 ## From mouse to motor
 
 The mouse moves an **aim point**, and the turret follows it. One pixel on the screen moves
-it by the angle that this pixel covers in the picture, so the crosshair stays under the
-hand. The aim point can run ahead of the turret by `aim_max_lead_rev` at most, so the
+it by the angle that this pixel covers in the picture, so at an aim speed of 1 the picture
+moves exactly with the hand. The page shows the view from the aim point: it knows where the
+turret looked when each picture was taken, and shifts the picture by the difference, for every
+image of the screen. The delay of the video is therefore not felt when aiming, only when
+something in the picture moves. The aim point can run ahead of the turret by `aim_max_lead_rev` at most, so the
 turret stops soon after the mouse does. It moves at up to `max_speed`, and the aim point
 stops at the soft limit, about 0.49 rev. The other limits and trips are the same as for the
 sticks.
@@ -171,6 +174,7 @@ reported in the log.
 
 ```yaml
 serial: "21720592"
+upside_down: true                       # mounted so; left out if not
 sensor: {width: 2048, height: 1088}
 lens:                                   # pixels of the full sensor
   fx: 1455                              # only fx is needed
@@ -182,6 +186,9 @@ lens:                                   # pixels of the full sensor
 mount: {yaw: 0, pitch: 0, roll: 0.8}    # tilt of the camera on the head, degrees
 crosshair: {x: 1040, y: 512}            # where the launcher points
 ```
+
+All positions are those in the picture after turning it upright. When *Mounted upside down*
+is switched on the page, the service converts the file.
 
 Delete the file after changing the lens. Until then the log warns when it doesn't fit
 `cameras.lens_mm`. The service rewrites the file when something is saved, so your own

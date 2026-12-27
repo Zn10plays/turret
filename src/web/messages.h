@@ -25,6 +25,7 @@ struct ClientMessage {
     bool flag = false;          // force / fine / on
     double yaw = 0, pitch = 0;
     double x = 0, y = 0;        // full sensor pixels
+    std::optional<double> taken_ms;  // `t` of the picture they were chosen in
     double value = 0;           // trigger
     std::string name;           // camera or preset
     std::string action;         // calibrate

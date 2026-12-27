@@ -29,6 +29,7 @@ export function setupCameras(link, stage, host) {
   const gain = new NumberField({ label: 'Gain', unit: 'dB', min: 0, max: 24, step: 'any', digits: 1, send: (v) => apply({ gain_db: v }) });
   const rate = new NumberField({ label: 'Rate limit', unit: 'fps', min: 0, max: 500, step: 'any', digits: 1, zero: 'no limit',
     send: (v) => apply({ frame_rate_hz: v }) });
+  const turned = new Switch('Mounted upside down', (on) => apply({ upside_down: on }));
   const roi = new RoiEditor(apply);
   const fields = [exposure, gain, rate, roi];
 
@@ -101,7 +102,7 @@ export function setupCameras(link, stage, host) {
   host.append(
     el('div', { class: 'row' }, power.node, snap, stats), missing, picker,
     el('h3', { text: 'Presets' }), presetList, presetConfirm, presetForm,
-    el('h3', { text: 'Image' }), exposure.node, gain.node, rate.node,
+    el('h3', { text: 'Image' }), el('div', { class: 'row' }, turned.node), exposure.node, gain.node, rate.node,
     el('h3', { text: 'Region' }), roi.node,
     el('h3', { text: 'Snapshots' }), galleryNote, viewer, gallery, more);
 
@@ -113,7 +114,7 @@ export function setupCameras(link, stage, host) {
     const key = `${options}|${target}`;
     if (key === pickerKey) return;
     pickerKey = key;
-    for (const f of [...fields, auto]) f.reset();
+    for (const f of [...fields, auto, turned]) f.reset();
     show(picker, options.length > 1);
     picker.replaceChildren(...options.map((name) => el('button', { type: 'button', text: capital(name),
       'aria-pressed': String(name === target), onclick: () => { target = name; if (name !== 'both') stage.wish = name; stage.render(); render(); } })));
@@ -130,19 +131,22 @@ export function setupCameras(link, stage, host) {
     power.sync(v.streaming);
     setDisabled(power.node, usable ? null : 'Not available now');
     setDisabled(snap, usable && cams.some((x) => x.state === 'streaming') ? null : 'No camera is running');
-    setText(stats, c ? `${fixed(c.fps, 0)} of ${fixed(c.max_fps, 0)} fps${c.dropped ? `, ${c.dropped} lost` : ''}${v.mode === 'stereo' && v.sync === 'not-synced' ? ', not synced' : ''}` : '');
+    const age = stage.video?.lag(link);
+    setText(stats, c ? `${fixed(c.fps, 0)} of ${fixed(c.max_fps, 0)} fps${age ? `, delay ${age} ms` : ''}${c.dropped ? `, ${c.dropped} lost` : ''}${v.mode === 'stereo' && v.sync === 'not-synced' ? ', not synced' : ''}` : '');
     renderPicker(cams);
     if (c && live) {
       exposure.sync(c.exposure_us);
       gain.sync(c.gain_db);
       rate.sync(c.frame_rate_limit);
       auto.sync(c.auto_exposure);
+      turned.sync(Boolean(c.upside_down));
       roi.sync(c.sensor_width, c.sensor_height, c.roi);
     }
     exposure.disable(!usable || auto.on);
     gain.disable(!usable);
     rate.disable(!usable);
     auto.node.disabled = !usable;
+    turned.node.disabled = !usable;
     roi.disable(!usable || !c?.sensor_width);
     renderPresets(v);
     for (const b of presetList.children) b.disabled = !usable;

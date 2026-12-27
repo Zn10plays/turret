@@ -50,85 +50,13 @@ export class Lens {
   // taken with the gimbal at `seen`.
   markOf(aim, seen) { return this.pixelOf(turn(this.ray, aim.yaw, aim.pitch), seen); }
 
-  // The change of `aim` that moves its mark in that picture by (dx, dy) pixels.
-  shift(aim, seen, dx, dy) {
-    const from = this.markOf(aim, seen);
-    // Near the poles yaw hardly moves the picture: do not spin for it.
-    const slope = Math.cos(aim.pitch * TAU);
-    const most = 1 / Math.max(0.15, Math.abs(slope));
-    const reach = { yaw: (Math.hypot(dx, dy) / this.fx / TAU) * most * 1.5, pitch: (Math.hypot(dx, dy) / this.fy / TAU) * 1.5 };
-    const simple = { yaw: clamp((dx / this.fx / TAU) * Math.sign(slope || 1) * most, -reach.yaw, reach.yaw), pitch: -dy / this.fy / TAU };
-    const far = 1.5 * this.fx;
-    if (!from || Math.abs(from.x - this.cx) > far || Math.abs(from.y - this.cy) > far) return simple;
-    const d = { yaw: 0, pitch: 0 };
-    const eps = 1e-5;
-    for (let i = 0; i < 3; i += 1) {
-      const at = { yaw: aim.yaw + d.yaw, pitch: aim.pitch + d.pitch };
-      const p = this.markOf(at, seen);
-      const py = this.markOf({ yaw: at.yaw + eps, pitch: at.pitch }, seen);
-      const pp = this.markOf({ yaw: at.yaw, pitch: at.pitch + eps }, seen);
-      if (!p || !py || !pp) return simple;
-      const a = (py.x - p.x) / eps;
-      const b = (pp.x - p.x) / eps;
-      const c = (py.y - p.y) / eps;
-      const e = (pp.y - p.y) / eps;
-      const det = a * e - b * c;
-      if (Math.abs(det) < 0.05 * (this.fx * TAU) ** 2) return simple;
-      const ex = from.x + dx - p.x;
-      const ey = from.y + dy - p.y;
-      d.yaw += (e * ex - b * ey) / det;
-      d.pitch += (a * ey - c * ex) / det;
-    }
-    return { yaw: clamp(d.yaw, -reach.yaw, reach.yaw), pitch: clamp(d.pitch, -reach.pitch, reach.pitch) };
-  }
-}
-
-// Numbers that arrive now and then, read back smoothly for any moment. With
-// speeds the curve between two samples is cubic, otherwise straight.
-export class History {
-  #samples = [];
-  add(at, values, speeds = null) {
-    const last = this.#samples.at(-1);
-    if (last && at <= last.at) return;
-    this.#samples.push({ at, values, speeds });
-    if (this.#samples.length > 12) this.#samples.shift();
-  }
-  clear() { this.#samples = []; }
-  // After the newest sample: carried on for a moment, then it stands still.
-  read(at) {
-    const s = this.#samples;
-    if (!s.length) return null;
-    const last = s.at(-1);
-    if (at >= last.at) {
-      const t = Math.min(at - last.at, 120) / 1000;
-      return last.speeds ? last.values.map((v, i) => v + last.speeds[i] * t) : last.values;
-    }
-    let i = s.length - 1;
-    while (i > 0 && s[i - 1].at > at) i -= 1;
-    if (i === 0) return s[0].values;
-    const a = s[i - 1];
-    const b = s[i];
-    const span = b.at - a.at;
-    const t = (at - a.at) / span;
-    if (!a.speeds || !b.speeds) return a.values.map((v, k) => v + (b.values[k] - v) * t);
-    const h = span / 1000;
-    const t2 = t * t;
-    const t3 = t2 * t;
-    return a.values.map((v, k) => (2 * t3 - 3 * t2 + 1) * v + (t3 - 2 * t2 + t) * h * a.speeds[k]
-      + (3 * t2 - 2 * t3) * b.values[k] + (t3 - t2) * h * b.speeds[k]);
-  }
-}
-
-// States are made every 100 ms but arrive a little irregularly. Gives the time
-// each was made, in arrival time, without most of the jitter.
-export class Metronome {
-  #at = 0;
-  constructor(periodMs) { this.period = periodMs; }
-  tick(arrival) {
-    const expected = this.#at + this.period;
-    const off = arrival - expected;
-    this.#at = Math.abs(off) > 0.6 * this.period ? arrival : expected + 0.15 * off;
-    return this.#at;
+  // How far the aim turns when the hand moves by this many sensor pixels: as if
+  // it dragged the middle of the picture along. Always the same angle for the
+  // same movement, wherever the turret is.
+  turnBy(dx, dy, pitch) {
+    // Beyond straight up everything hangs upside down.
+    const side = Math.cos(pitch * TAU) < 0 ? -1 : 1;
+    return { yaw: (side * dx) / this.fx / TAU, pitch: -dy / this.fy / TAU };
   }
 }
 
@@ -145,22 +73,25 @@ export class AimPoint {
   #sent = [];                           // {at, yaw, pitch}
   #unsent = { yaw: 0, pitch: 0 };
   #fix = { yaw: 0, pitch: 0 };          // correction still to be eased in
-  #axes = null;                         // {position, min, max} of each axis
+  #axes = null;                         // {position, velocity, min, max} of each axis
+  #axesAt = 0;
 
-  #limited(axis, from, by) {
+  // `age`: ms since the axes were read.
+  #limited(axis, from, by, age) {
     const a = this.#axes?.[axis];
     if (!a) return from + by;
+    const position = a.position + (a.velocity || 0) * Math.min(age, 150) / 1000;
     let to = clamp(from + by, a.min, a.max);
     // It may already be further ahead than allowed, but not go further still.
-    if (by > 0) to = Math.min(to, Math.max(from, a.position + LEAD));
-    if (by < 0) to = Math.max(to, Math.min(from, a.position - LEAD));
+    if (by > 0) to = Math.min(to, Math.max(from, position + LEAD));
+    if (by < 0) to = Math.max(to, Math.min(from, position - LEAD));
     return to;
   }
 
   // The hand moved; shown at once.
-  move(by) {
+  move(by, now) {
     for (const k of AXES) {
-      this[k] = this.#limited(k, this[k], by[k]);
+      this[k] = this.#limited(k, this[k], by[k], now - this.#axesAt);
       this.#unsent[k] += by[k];
     }
   }
@@ -179,12 +110,13 @@ export class AimPoint {
   report(motion, now, rtt) {
     this.#sent = this.#sent.filter((s) => s.at > now - rtt - 8);
     this.#axes = { yaw: motion.yaw, pitch: motion.pitch };
+    this.#axesAt = now - rtt / 2;
     for (const k of AXES) {
       const a = motion[k];
       // Driven by keys or on its way home there is no aim point.
       let to = a.control === 'aim' || a.control === 'hold' ? a.target : a.position;
-      for (const s of this.#sent) to = this.#limited(k, to, s[k]);
-      to = this.#limited(k, to, this.#unsent[k]);
+      for (const s of this.#sent) to = this.#limited(k, to, s[k], rtt / 2);
+      to = this.#limited(k, to, this.#unsent[k], rtt / 2);
       if (this.#known) this.#fix[k] = to - this[k];
       else this[k] = to;
     }
@@ -220,21 +152,68 @@ export class Deliberate {
   reset() { this.#x = this.#y = 0; }
 }
 
-const FILL = 1.34;          // up to this much enlarged (4:3 on 16:9), to fill the window
+// The view of someone who looks along the aim: which sensor pixel belongs in the
+// middle of the screen, given the picture that is there.
+//
+// The picture is always a little old. Shifting it by what the aim has turned
+// since makes the view follow the hand at once; the next pictures only fill in
+// what was not in sight yet.
+const SETTLE_MS = 250;      // how fast the last small difference is taken out at rest
+const STILL = 0.004;        // rev/s
+const MOST_OFF = 0.02;      // rev; more than this is not "at rest" but blocked
+const BLEND_MS = 70;        // between following the hand and showing where the turret looks
+const FREE = 0.5;           // of half the picture: up to here the shift is exact
+export class View {
+  #off = { yaw: 0, pitch: 0 };          // aim point minus where the turret comes to rest
+  #blend = { x: 0, y: 0 };
+  #free = false;
+  #at = null;
 
-// Where the picture goes in an area: {left, top, scale, zoom}, scale in screen
-// pixels per sensor pixel. `focus` (sensor pixels) stays in sight.
-export function placePicture(area, roi, focus, zoom) {
+  // rest: sensor pixel in the middle when nothing leads. free: the hand steers.
+  // resting: ms since the hand moved.
+  update({ lens, roi, rest, aim, seen, free, resting, speed, dtMs }) {
+    let to = rest;
+    if (free && seen) {
+      // A motor stops a hair beside its target. The middle must be where the
+      // launcher really points then, or shots go beside it.
+      const lead = { yaw: aim.yaw - seen.yaw, pitch: aim.pitch - seen.pitch };
+      if (!this.#free) this.#off = { yaw: 0, pitch: 0 };
+      if (resting > 200 && speed < STILL && Math.hypot(lead.yaw, lead.pitch) < MOST_OFF) {
+        const part = 1 - Math.exp(-dtMs / SETTLE_MS);
+        for (const k of AXES) this.#off[k] += (lead[k] - this.#off[k]) * part;
+      }
+      const mark = lens.markOf({ yaw: aim.yaw - this.#off.yaw, pitch: aim.pitch - this.#off.pitch }, seen);
+      const x = mark ? mark.x - lens.crosshair.x : 0;
+      const y = mark ? mark.y - lens.crosshair.y : 0;
+      to = { x: rest.x + soft(x, roi.width / 2), y: rest.y + soft(y, roi.height / 2) };
+    }
+    if (free !== this.#free && this.#at) this.#blend = { x: this.#at.x - to.x, y: this.#at.y - to.y };
+    this.#free = free;
+    const keep = Math.exp(-dtMs / BLEND_MS);
+    this.#blend.x *= keep;
+    this.#blend.y *= keep;
+    this.#at = { x: to.x + this.#blend.x, y: to.y + this.#blend.y };
+    return this.#at;
+  }
+}
+
+// Unchanged up to half of `most`, then slower and never beyond it: in a fast
+// turn some of the picture stays in sight.
+function soft(v, most) {
+  const u = Math.abs(v) / most;
+  return u <= FREE ? v : Math.sign(v) * most * (FREE + (1 - FREE) * Math.tanh((u - FREE) / (1 - FREE)));
+}
+
+const FILL = 1.6;           // up to this much enlarged beyond all of it in sight, to fill the window
+
+// Size of the picture in an area, {scale, zoom}: scale in screen pixels per
+// sensor pixel. `rest` (sensor pixel) is in the middle of the area.
+export function pictureScale(area, roi, rest, zoom) {
+  // What can be filled around `rest`; not from a corner of the picture, though.
+  const reach = (size, at) => Math.max(0.7 * size, 2 * Math.min(at, size - at));
   const contain = Math.min(area.width / roi.width, area.height / roi.height);
-  const cover = Math.max(area.width / roi.width, area.height / roi.height);
+  const cover = Math.max(area.width / reach(roi.width, rest.x - roi.x), area.height / reach(roi.height, rest.y - roi.y));
   const normal = Math.min(cover, contain * FILL);
   const z = clamp(zoom, contain / normal, 8);
-  const scale = normal * z;
-  const place = (start, room, size, at) => {
-    const spare = room - size * scale;
-    return start + (spare >= 0 ? spare / 2 : clamp(room / 2 - at * scale, spare, 0));
-  };
-  return { scale, zoom: z,
-    left: place(area.left, area.width, roi.width, focus.x - roi.x),
-    top: place(area.top, area.height, roi.height, focus.y - roi.y) };
+  return { scale: normal * z, zoom: z };
 }

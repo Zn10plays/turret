@@ -48,7 +48,7 @@ private:
     bool IsBuiltin(const std::string& name) const;
 
     std::vector<NamedPreset> builtin_;
-    std::string dir_, path_;
+    std::string path_;
     std::mutex write_mutex_;     // one Save/Delete at a time; taken first
     mutable std::mutex mutex_;   // user_; not held during disk access
     std::vector<NamedPreset> user_;

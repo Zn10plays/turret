@@ -54,7 +54,10 @@ on.arm = setupHold($('state'), {
     if (link.live && control.motion.confirm_position && !control.other && control.motion.state !== 'armed') alerts.check();
     else alerts.say(why);
   },
-  done: () => control.request({ type: 'arm' }, 'Arm'),
+  done: () => {
+    control.request({ type: 'arm' }, 'Arm');
+    if (document.documentElement.dataset.thumbs === undefined) input.capture();   // counts as the click
+  },
   changed: (holding) => setAttr($('launcher'), 'data-arming', holding),
 });
 

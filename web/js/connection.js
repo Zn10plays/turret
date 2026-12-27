@@ -5,7 +5,8 @@
 //   postStop(signal)       POST /api/stop -> Response-like {ok}
 //   listSnapshots()        [{name, bytes, unix_ms}]
 //   createVideo(camera, {onFrame, onEnd})  {node, close()}: a live picture element
-//                          onFrame(): one was shown; onEnd(reason): it stopped
+//                          onFrame(note): one was shown, note as in docs/api.md or null;
+//                          onEnd(reason): it stopped
 //   snapshotImage(name)    element showing a saved image
 //   snapshotLink(name)     <a> that downloads it
 //
@@ -14,7 +15,7 @@
 
 import { openMjpeg } from './mjpeg.js';
 
-const STALE_MS = 1000;       // state comes every 100 ms; older than this is not live
+const STALE_MS = 1000;       // state comes every 50 ms; older than this is not live
 const DEAD_MS = 4000;        // give up on a silent socket and open a new one
 const PING_MS = 500;
 const REPLY_TIMEOUT_MS = 4000;
@@ -36,6 +37,7 @@ export class Link extends EventTarget {
     this.retryTimer = 0;
     this.ping = { id: 0, at: 0 };
     this.rtt = 20;             // message there and answer back, ms, smoothed
+    this.clock = [];           // page time minus server time, ms, of the last states
   }
 
   get live() { return this.phase === 'live'; }
@@ -64,6 +66,10 @@ export class Link extends EventTarget {
     if (!this.isOpen()) return false;
     try { this.socket.send(JSON.stringify({ ...message, t: Math.round(performance.now()) })); return true; } catch { return false; }
   }
+
+  // How long ago something happened that the server gives as `t`, ms. The state
+  // that came fastest tells how the clocks differ.
+  ageOf(t) { return this.clock.length ? performance.now() - t - Math.min(...this.clock) + this.rtt / 2 : null; }
 
   // Data waiting because the network is stuck.
   congested() { return this.isOpen() && this.socket.bufferedAmount > 1500; }
@@ -112,6 +118,7 @@ export class Link extends EventTarget {
       try { old.close(); } catch { /* already closed */ }
     }
     for (const id of [...this.pending.keys()]) this.#settle(id, { ok: false, error: 'connection lost' });
+    this.clock = [];           // the server may have been restarted
     if (this.state) this.#setPhase('lost');
     this.#retry();
   }
@@ -134,6 +141,7 @@ export class Link extends EventTarget {
     if (m.type === 'state') {
       this.state = m;
       this.lastStateAt = performance.now();
+      if (m.t) { this.clock.push(this.lastStateAt - m.t); if (this.clock.length > 100) this.clock.shift(); }
       this.retryMs = 500;
       this.phase = 'live';
       this.#changed();

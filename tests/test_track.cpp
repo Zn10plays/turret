@@ -431,7 +431,7 @@ struct Rig {
         const Pixel p = *lens.Project(balloon, at);
         std::string e;
         return Streams() && Eventually([&] { return state.Get().motion.state == (armed ? MotionState::Armed : MotionState::Safe); }) &&
-               tracker->Lock("right", p.x, p.y, steer, SourceId::Web, &e);
+               tracker->Lock("right", p.x, p.y, std::nullopt, steer, SourceId::Web, &e);
     }
     SourceInput Read() { return tracker->Read(Clock::now()); }
     bool Aims() { return Eventually([&] { return Read().kind == SourceInput::Kind::Aim; }); }
@@ -444,12 +444,12 @@ TEST_CASE("locks, aims and is dropped") {
     Rig r;
     CHECK(r.s().enabled);
     std::string e;
-    CHECK_FALSE(r.tracker->Lock("left", 1000, 500, true, SourceId::Web, &e));
+    CHECK_FALSE(r.tracker->Lock("left", 1000, 500, std::nullopt, true, SourceId::Web, &e));
     CHECK(e == "the left camera is not delivering images");
     REQUIRE(r.Streams());
-    CHECK_FALSE(r.tracker->Lock("right", 5, 5, true, SourceId::Web, &e));
+    CHECK_FALSE(r.tracker->Lock("right", 5, 5, std::nullopt, true, SourceId::Web, &e));
     CHECK(e == "this point is outside the picture");
-    CHECK_FALSE(r.tracker->Lock("right", std::nan(""), 5, true, SourceId::Web, &e));
+    CHECK_FALSE(r.tracker->Lock("right", std::nan(""), 5, std::nullopt, true, SourceId::Web, &e));
     CHECK_FALSE(r.Read().connected);
 
     REQUIRE(r.Lock());
@@ -590,7 +590,7 @@ TEST_CASE("locking and dropping in quick succession") {
     const Pixel p = *r.lens.Project({0.01, 0.01}, {});
     std::string e;
     for (int i = 0; i < 100; ++i) {
-        REQUIRE(r.tracker->Lock("right", p.x + i % 5, p.y, i % 2 == 1, SourceId::Web, &e));
+        REQUIRE(r.tracker->Lock("right", p.x + i % 5, p.y, std::nullopt, i % 2 == 1, SourceId::Web, &e));
         r.Read();
         std::this_thread::sleep_for(std::chrono::milliseconds(i % 7 * 6));
         if (i % 3 == 0) r.tracker->Drop();

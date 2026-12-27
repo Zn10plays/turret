@@ -28,6 +28,7 @@
 #include "turret/camera/camera_driver.h"
 #include "turret/camera/camera_service.h"
 #include "turret/camera/frame_hub.h"
+#include "turret/camera/orientation_store.h"
 #include "turret/camera/preset_store.h"
 #include "turret/camera/stereo_rig.h"
 #include "turret/core/config.h"
@@ -54,6 +55,9 @@ public:
     ~CameraManager() override;
     CameraManager(const CameraManager&) = delete;
     CameraManager& operator=(const CameraManager&) = delete;
+
+    // What to tell the browser about each picture; before Start().
+    void SetVideoNote(stream::VideoEncoder::Note note) { encoder_.SetNote(std::move(note)); }
 
     void Start();
     // Closes the cameras. Cannot be started again.
@@ -97,6 +101,7 @@ private:
         std::string loan;           // borrower
         std::string preset;
         RoleSettings role[2];
+        OrientationStore::Flags upside_down{};
     };
 
     // Turns a growing counter into a rate over about a second.
@@ -120,6 +125,7 @@ private:
         CameraLimits limits;
         CameraReadings readings;
         RoleSettings applied;
+        bool upside_down = false;         // applied
         RateMeter meter;
         uint64_t unpaired = 0;            // dropped by finished stereo runs
 
@@ -164,6 +170,8 @@ private:
     std::unique_ptr<CameraDriver> driver_;
     std::string unavailable_;
     PresetStore presets_;
+    const OrientationStore orientation_;
+    std::mutex orientation_mutex_;                 // one change at a time; taken before m_
 
     mutable std::mutex m_;                         // the block below
     std::condition_variable cv_, loan_cv_;

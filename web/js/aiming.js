@@ -5,7 +5,7 @@ import { el, icon, setIcon, setText, setAttr, setDisabled, show, store, notice, 
 
 const GRAB_PX = 40;        // starting this near the mark drags it, elsewhere it jumps there
 const SOURCES = {
-  guess: 'Guess. Aiming works, but the reticle may not follow the hand exactly.',
+  guess: 'Guess. Aiming works, but the view may not turn exactly with the hand.',
   lens: 'From the lens in the configuration.',
   board: 'Measured with the checkerboard.',
   motion: 'Measured by moving.',

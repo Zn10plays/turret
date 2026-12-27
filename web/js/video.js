@@ -15,6 +15,8 @@ export class Video {
     this.current = null;
     this.reason = '';        // why the last stream ended
     this.gapSince = 0;       // no picture since; 0 = there is one
+    this.note = null;        // about the picture on the screen: {t, roi, pose, box}
+    this.notedAt = 0;
     this.observer = new IntersectionObserver((entries) => {
       this.visible = entries[entries.length - 1].isIntersecting;
       this.#update();
@@ -31,6 +33,16 @@ export class Video {
     this.wanted = on;
     this.reason = '';
     this.#update();
+  }
+
+  // From the exposure to the screen, ms, rounded; 0 = not known.
+  lag(link) {
+    if (!this.note?.t) return 0;
+    const age = link.ageOf(this.note.t);
+    if (age === null) return 0;
+    const now = age - (performance.now() - this.notedAt);
+    this.smooth = this.smooth ? this.smooth + 0.1 * (now - this.smooth) : now;
+    return Math.max(1, Math.round(this.smooth / 5) * 5);
   }
 
   // Empty while there is a picture.
@@ -50,7 +62,13 @@ export class Video {
     this.frameAt = performance.now();
     if (!this.gapSince) this.gapSince = this.frameAt;
     const v = this.backend.createVideo(this.camera, {
-      onFrame: () => { if (this.current === v) { this.frameAt = performance.now(); this.gapSince = 0; this.reason = ''; } },
+      onFrame: (note) => {
+        if (this.current !== v) return;
+        this.frameAt = this.notedAt = performance.now();
+        this.note = note || null;
+        this.gapSince = 0;
+        this.reason = '';
+      },
       onEnd: (reason) => { if (this.current === v) this.#ended(reason); },
     });
     this.current = v;
@@ -72,6 +90,7 @@ export class Video {
     this.gapSince = 0;
     const v = this.current;
     this.current = null;
+    this.note = null;
     v?.close();
   }
 }

@@ -56,6 +56,7 @@ private:
     struct Role {
         std::string serial;            // last one seen
         int width = 0, height = 0;     // full sensor
+        std::optional<bool> upside_down;   // none = camera not seen yet
         RoiStatus roi;
         CameraModel model;
         std::optional<Pixel> unsaved_crosshair;
@@ -73,6 +74,7 @@ private:
         int role = 0;
         uint64_t id = 0;
         std::string serial;
+        bool upside_down = false;
         bool solving = false;
         std::map<int, MotionSample> cells;   // one look per cell of the picture
         Clock::time_point last_seen{};       // any look at all

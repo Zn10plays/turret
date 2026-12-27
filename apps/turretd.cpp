@@ -34,6 +34,7 @@
 #include "turret/input/ps4_source.h"
 #include "turret/input/web_source.h"
 #include "turret/motion/motion_controller.h"
+#include "turret/stream/frame_note.h"
 #include "turret/track/tracker.h"
 #include "turret/trigger/trigger_output.h"
 #include "turret/web/server.h"
@@ -63,7 +64,7 @@ std::unique_ptr<camera::CameraDriver> MakeCameras(const CamerasConfig& cfg, cons
     return std::make_unique<camera::SimDriver>(world);
 }
 
-// R2: drop the target, or lock on to what is under the crosshair.
+// L2: drop the target, or lock on to what is under the crosshair.
 void ToggleTrack(const StateStore& state, TrackerControl& tracker) {
     const SystemState s = state.Get();
     if (s.track.state != TrackState::Off) return tracker.Drop();
@@ -72,7 +73,7 @@ void ToggleTrack(const StateStore& state, TrackerControl& tracker) {
         for (const CameraGeometry& g : s.calibration.cameras) {
             if (g.camera != camera.name) continue;
             std::string error;
-            if (!tracker.Lock(g.camera, g.crosshair_x, g.crosshair_y, true, SourceId::Ps4, &error))
+            if (!tracker.Lock(g.camera, g.crosshair_x, g.crosshair_y, std::nullopt, true, SourceId::Ps4, &error))
                 LOG_WARN("ps4") << "can't lock on: " << error;
             return;
         }
@@ -106,6 +107,21 @@ int Run(const Config& cfg) {
     Tracker tracker(cfg.track, {&cameras, &poses,
                                 [&](const std::string& camera) { return calibration.ModelFor(camera); },
                                 [&](const Observation& o) { calibration.Observe(o); }, &state});
+
+    cameras.SetVideoNote([&](const std::string& camera, const camera::Frame& frame) {
+        const std::optional<Pose> gimbal = poses.Get(frame.exposure_time);
+        const TrackStatus t = state.Get().track;
+        std::optional<stream::TargetBox> box;
+        if (t.state != TrackState::Off && t.camera == camera) {
+            box = {t.x, t.y, t.width, t.height};
+            // The tracker's last look may be of an earlier picture.
+            if (gimbal && t.state != TrackState::Acquire) {
+                const auto p = calibration.ModelFor(camera).Project({t.yaw, t.pitch}, {gimbal->yaw, gimbal->pitch});
+                if (p) { box->x = p->x; box->y = p->y; }
+            }
+        }
+        return stream::FrameNote(frame, gimbal, box);
+    });
 
     std::unique_ptr<Ps4Source> ps4;
     if (cfg.input.ps4_enabled) {

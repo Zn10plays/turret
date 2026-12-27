@@ -163,10 +163,10 @@ After that, pressing **PS** connects it.
 ## Usage
 
 1. Open the page. The frame of the picture shows the state.
-2. Hold **E** for a second to arm. The motors now hold their position.
-3. Click on the picture to capture the mouse, and move it to aim. This first click
-   doesn't fire.
-4. Hold the left button to fire, or press the right one to lock on to a target.
+2. Hold **E** for a second to arm. The motors now hold their position, and the page
+   takes the mouse: there is no cursor any more. If it doesn't, click on the picture.
+3. Move the mouse to turn the turret, as in a shooter. The crosshair stays in the middle.
+4. Press the left button to lock on to a target, and hold the right one to fire.
 5. Press **Space** to stop. It always works.
 
 ![The camera panel](docs/images/page-camera.png)
@@ -179,13 +179,22 @@ After that, pressing **PS** connects it.
 | Arm | hold E | Cross | hold the Arm button |
 | Aim | mouse, or WASD and arrows | right stick = yaw, left stick = pitch | drag on the picture |
 | Aim slowly | hold Shift | hold L1 | |
-| Fire | left button | L2, further = faster | Fire button |
-| Lock on, let go | right button or T | R2 | Lock button |
+| Lock on, let go | left button or T | L2 | Lock button |
+| Fire | right button | R2, further = faster | Fire button |
 | Back to centre | H | Triangle | |
 | Zoom | mouse wheel | | |
 | Release the mouse | Esc. Once more is STOP | | |
 | Camera on, off | Camera view | Square | Camera view |
 | Snapshot | Camera view | R1 | Camera view |
+
+**The view turns before the turret does.** The page shifts the picture at once when you
+move the mouse, and the turret follows a moment later. While it is still turning, a small
+yellow ring shows where the launcher points right now. The view can get ahead of the
+turret by about 30 degrees at most.
+
+**The picture is upside down?** Open *Camera* (key 1) and switch *Mounted upside down* on. It
+is saved, for left and right separately. Switch it before you calibrate; a calibration that is already
+there is converted.
 
 ### What it does when
 

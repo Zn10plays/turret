@@ -39,7 +39,7 @@ it changes.*
    build/apps/turretd --config config/dev.yaml   # open http://<address>:8081
    ```
 
-3. Arm it, and lock on to one of the simulated balloons with the right mouse button.
+3. Arm it, and lock on to one of the simulated balloons with the left mouse button.
 4. Read [Architecture](docs/development.md#architecture). `apps/turretd.cpp` connects all
    the parts, so it is the best file to start with.
 
@@ -48,7 +48,7 @@ it changes.*
 | Part | On `master` | Tested in simulation | Tested on the turret |
 |---|---|---|---|
 | Motors, limits, safety stops | yes | yes | armed and disarmed; the limits and stops not checked one by one |
-| PS4 controller | yes | yes | arming yes; trigger (L2) and lock-on (R2) no |
+| PS4 controller | yes | yes | arming yes; trigger (R2) and lock-on (L2) no |
 | Camera and live video | yes | yes | yes, one camera |
 | Web page | yes | yes, only in Firefox | the earlier version yes, this one no |
 | Mouse aiming | yes | yes | **no** |
@@ -75,7 +75,7 @@ In this order.
 3. Do the [first power-up checks](docs/hardware.md#first-power-up). They include setting
    `servo.max_position_slip` in both motor controllers.
 4. **Check that a lost PS4 controller stops everything.** With the launcher empty, connect the
-   controller and look at the log: it must not say `no motion sensors found`. Then hold L2 and carry the
+   controller and look at the log: it must not say `no motion sensors found`. Then hold R2 and carry the
    controller out of range. The motor must stop within about half a second. Before this was fixed, it
    would have run on for up to about 20 seconds.
 5. Try aiming at low speed, then the trigger with an empty launcher. Does the motor start at

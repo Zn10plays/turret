@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 
+#include "turret/camera/upright_camera.h"
 #include "turret/core/log.h"
 
 namespace turret::camera {
@@ -43,7 +44,7 @@ CameraManager::CameraManager(CamerasConfig config, const std::string& state_dir,
                              std::unique_ptr<CameraDriver> driver, CameraManagerTiming timing)
     : cfg_(std::move(config)), timing_(timing), state_(state),
       driver_(driver ? std::move(driver) : MakeCameraDriver(cfg_)),
-      presets_(cfg_.presets, state_dir),
+      presets_(cfg_.presets, state_dir), orientation_(state_dir),
       snapshots_(cfg_.snapshot_dir, cfg_.snapshot_min_free_mb),
       encoder_({kNames[0], kNames[1]}, cfg_.view_max_width, cfg_.jpeg_quality,
                [this](size_t i, bool watched) { view_subs_[i]->SetEnabled(watched); }) {
@@ -51,6 +52,7 @@ CameraManager::CameraManager(CamerasConfig config, const std::string& state_dir,
     else unavailable_ = driver_->unavailable();
 
     wanted_.streaming = cfg_.autostart;
+    wanted_.upside_down = orientation_.Load();
     if (const auto p = presets_.Find(cfg_.default_preset)) {
         wanted_.preset = p->name;
         for (int i = 0; i < 2; ++i) wanted_.role[i] = p->role[i];
@@ -121,7 +123,9 @@ bool CameraManager::ApplySettings(const std::string& camera, const CameraSetting
     else if (camera == kNames[1]) only = 1;
     else if (!camera.empty()) { *error = "no such camera"; return false; }
 
-    std::lock_guard<std::mutex> lock(m_);
+    std::unique_lock<std::mutex> turning(orientation_mutex_, std::defer_lock);
+    if (s.upside_down) turning.lock();
+    std::unique_lock<std::mutex> lock(m_);
     if (!Usable(error)) return false;
     if (only >= 0 && status_.cameras[only].state == CameraState::Absent) {
         *error = std::string("the ") + kNames[only] + " camera is not connected";
@@ -135,6 +139,13 @@ bool CameraManager::ApplySettings(const std::string& camera, const CameraSetting
         if (s.height) r.height = *s.height;
         if (s.frame_rate_hz) r.frame_rate_hz = *s.frame_rate_hz;
         if (only >= 0 && only != i) continue;
+        if (s.upside_down && *s.upside_down != wanted_.upside_down[i]) {
+            wanted_.upside_down[i] = *s.upside_down;
+            // Keep looking at the same part of the sensor.
+            const CameraStatus& c = status_.cameras[i];
+            if (c.sensor_width > 0 && r.offset_x >= 0) r.offset_x = std::max(c.sensor_width - c.roi.width - r.offset_x, 0);
+            if (c.sensor_height > 0 && r.offset_y >= 0) r.offset_y = std::max(c.sensor_height - c.roi.height - r.offset_y, 0);
+        }
         if (s.offset_x) r.offset_x = std::max(*s.offset_x, -1);
         if (s.offset_y) r.offset_y = std::max(*s.offset_y, -1);
         if (s.gain_db) r.gain_db = *s.gain_db;
@@ -146,9 +157,15 @@ bool CameraManager::ApplySettings(const std::string& camera, const CameraSetting
         if (s.auto_exposure) r.auto_exposure = *s.auto_exposure;
         if (s.exposure_us) r.exposure_us = *s.exposure_us;
     }
-    wanted_.preset.clear();
+    if (s.width || s.height || s.offset_x || s.offset_y || s.exposure_us || s.gain_db || s.frame_rate_hz || s.auto_exposure)
+        wanted_.preset.clear();
     Wake();
-    return true;
+    if (!s.upside_down) return true;
+    const auto flags = wanted_.upside_down;
+    lock.unlock();   // the disk may be slow
+    if (orientation_.Save(flags, error)) return true;
+    *error = "changed, but lost at the next start: " + *error;
+    return false;
 }
 
 bool CameraManager::ApplyPreset(const std::string& name, std::string* error) {
@@ -502,7 +519,7 @@ void CameraManager::BringUp(int i, const std::string& serial, const Wanted& w) {
     Slot& s = slots_[i];
     s.last_serial = serial;
     CameraConfig c = ConfigFor(i, w, {});
-    std::shared_ptr<Camera> cam = driver_->Create(c);
+    std::shared_ptr<Camera> cam = std::make_shared<UprightCamera>(driver_->Create(c));
     if (!cam->Open() || !cam->Configure(c)) {
         const std::string error = cam->last_error();
         cam->Close();
@@ -515,6 +532,7 @@ void CameraManager::BringUp(int i, const std::string& serial, const Wanted& w) {
     s.limits = s.cam->limits();
     s.readings = s.cam->Readings();
     s.applied = w.role[i];
+    s.upside_down = w.upside_down[i];
     if (!(w.streaming && engine_mask_)) {
         s.error.clear();
         return;
@@ -551,6 +569,7 @@ CameraConfig CameraManager::ConfigFor(int i, const Wanted& w, const CameraLimits
     c.gain_db = r.gain_db;
     c.auto_exposure = r.auto_exposure;
     c.frame_rate_hz = r.frame_rate_hz;
+    c.upside_down = w.upside_down[i];
     return c;
 }
 
@@ -568,7 +587,7 @@ void CameraManager::RunEngine(const Wanted& w) {
             const CameraLimits l = LimitsFor(i, mask);
             const Roi ra = FitRoi(WantedRoi(a), l), rb = FitRoi(WantedRoi(b), l);
             restart = ra.width != rb.width || ra.height != rb.height || a.frame_rate_hz != b.frame_rate_hz ||
-                      a.auto_exposure != b.auto_exposure;
+                      a.auto_exposure != b.auto_exposure || slots_[i].upside_down != w.upside_down[i];
         }
         if (engine_mask_ && restart) StopEngine();
         if (mask && !engine_mask_) {
@@ -580,8 +599,9 @@ void CameraManager::RunEngine(const Wanted& w) {
         // Idle: keep the cameras set up, so the status shows real values.
         for (int i = 0; i < 2; ++i) {
             Slot& s = slots_[i];
-            if (!(ready & (1 << i)) || Same(s.applied, w.role[i])) continue;
+            if (!(ready & (1 << i)) || (Same(s.applied, w.role[i]) && s.upside_down == w.upside_down[i])) continue;
             s.applied = w.role[i];
+            s.upside_down = w.upside_down[i];
             if (!s.cam->Configure(ConfigFor(i, w, LimitsFor(i, ready)))) FailSlot(i, s.cam->last_error());
             else s.readings = s.cam->Readings();
         }
@@ -619,6 +639,7 @@ bool CameraManager::StartEngine(const Wanted& w, int mask) {
         if (!(mask & (1 << i))) continue;
         BeginRun(i);
         slots_[i].applied = w.role[i];
+        slots_[i].upside_down = w.upside_down[i];
     }
     if (mask == 3) {
         StereoConfig c;
@@ -722,6 +743,7 @@ VisionStatus CameraManager::BlankStatus(const std::string& loan) const {
     for (int i = 0; i < 2; ++i) {
         CameraStatus c;
         c.name = kNames[i];
+        c.upside_down = wanted_.upside_down[i];
         if (driver_) c.error = unavailable_;
         v.cameras.push_back(c);
     }
@@ -752,6 +774,7 @@ void CameraManager::Publish(const Wanted& w, bool force) {
         CameraStatus c;
         c.name = kNames[i];
         c.error = s.error;
+        c.upside_down = s.cam ? s.upside_down : w.upside_down[i];
         if (!s.error.empty()) c.state = CameraState::Error;
         else if (!s.cam) c.state = CameraState::Absent;
         else c.state = engine_mask_ & (1 << i) ? CameraState::Streaming : CameraState::Idle;

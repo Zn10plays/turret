@@ -128,7 +128,7 @@ export class Hints {
   render({ touch, captured, armed, live, quiet }) {
     const all = !live || quiet ? []
       : touch ? [armed && ['Drag', 'aim', 'move']]
-      : captured && armed ? [['Left', 'fire', 'fire'], ['Right', 'follow a target', 'track'], ['Shift', 'precise', 'slow'], ['Esc', 'free the mouse', 'free']]
+      : captured && armed ? [['Left', 'lock on', 'track'], ['Right', 'fire', 'fire'], ['Shift', 'precise', 'slow'], ['Esc', 'free the mouse', 'free']]
       : [!captured && ['Click', 'steer with the mouse', 'capture']];
     const list = all.filter((h) => h && !this.used.has(h[2]));
     const key = list.map((h) => h[2]).join();

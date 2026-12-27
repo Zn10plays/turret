@@ -111,7 +111,7 @@ sudo build/apps/turretd --config config/turret.yaml
 | `/opt/turret/bin`, `/opt/turret/web` | program and page of the current version |
 | `/opt/turret/releases` | the current and the previous version |
 | `/etc/turret/turret.yaml` | your config; upgrades never change it |
-| `/var/lib/turret` | presets, calibration, snapshots, last position |
+| `/var/lib/turret` | presets, which camera is upside down, calibration, snapshots, last position |
 | `/run/turret` | loan socket, manual hotspot choice (cleared at reboot) |
 
 ```

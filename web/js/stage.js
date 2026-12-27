@@ -3,7 +3,7 @@
 
 import { $, show } from './ui.js';
 import { Video } from './video.js';
-import { Lens, placePicture } from './aim.js';
+import { Lens, pictureScale } from './aim.js';
 
 const SENSOR = { width: 2048, height: 1088 };       // until a camera has reported
 
@@ -16,8 +16,9 @@ export class Stage {
     this.wish = 'right';         // camera to show if it is there
     this.camera = null;          // status of the one shown
     this.zoom = 1;
-    this.place = null;           // {left, top, scale}
+    this.place = null;           // {left, top, scale} of the picture in the window
     this.lens = null;
+    this.anchor = null;          // sensor pixel in the middle of the free area
     this.area = { left: 0, top: 0, width: innerWidth, height: innerHeight };
     // The free part of the window: panels at the side or bottom shrink it.
     new ResizeObserver(() => this.#measure()).observe($('hud'));
@@ -51,21 +52,43 @@ export class Stage {
     this.layout();
   }
 
-  layout() {
+  // The part of the sensor that the picture on the screen shows.
+  get roi() {
+    const n = this.video?.note?.roi;
+    if (n) return { x: n[0], y: n[1], width: n[2], height: n[3] };
     const r = this.camera?.roi;
-    this.roi = r?.width && r?.height ? r : { width: 640, height: 480, x: 704, y: 304 };
-    const focus = this.lens?.crosshair || { x: this.roi.x + this.roi.width / 2, y: this.roi.y + this.roi.height / 2 };
-    const p = placePicture(this.area, this.roi, focus, this.zoom);
-    const old = this.place;
+    return r?.width && r?.height ? r : { width: 640, height: 480, x: 704, y: 304 };
+  }
+  // Where the turret looked when that picture was taken; null if not known.
+  get seen() {
+    const p = this.video?.note?.pose;
+    return p ? { yaw: p[0], pitch: p[1] } : null;
+  }
+
+  // In the middle at rest: where the launcher points, unless that is outside or
+  // near the edge of the picture.
+  get rest() {
+    const r = this.roi;
+    const c = this.lens?.crosshair || { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    const inside = (v, start, size) => Math.max(start + 0.2 * size, Math.min(start + 0.8 * size, v));
+    return { x: inside(c.x, r.x, r.width), y: inside(c.y, r.y, r.height) };
+  }
+
+  // Puts the picture so that `anchor` is in the middle. Called for every image of
+  // the screen, so it only moves (which costs nothing) unless the size changed.
+  layout(anchor = this.anchor || this.rest) {
+    const { area, roi, picture: { style } } = this;
+    const p = pictureScale(area, roi, this.rest, this.zoom);
     this.zoom = p.zoom;
-    this.place = p;
-    if (old && ['left', 'top', 'scale'].every((k) => Math.abs(old[k] - p[k]) < 0.01) && this.shown === `${this.roi.width}x${this.roi.height}`) return;
-    this.shown = `${this.roi.width}x${this.roi.height}`;
-    const st = this.picture.style;
-    st.left = `${p.left}px`;
-    st.top = `${p.top}px`;
-    st.width = `${this.roi.width * p.scale}px`;
-    st.height = `${this.roi.height * p.scale}px`;
+    this.anchor = anchor;
+    this.place = { scale: p.scale, left: area.left + area.width / 2 - (anchor.x + 0.5 - roi.x) * p.scale, top: area.top + area.height / 2 - (anchor.y + 0.5 - roi.y) * p.scale };
+    const size = `${(roi.width * p.scale).toFixed(1)}px ${(roi.height * p.scale).toFixed(1)}px`;
+    if (this.size !== size) {
+      this.size = size;
+      [style.width, style.height] = size.split(' ');
+    }
+    const at = `translate(${this.place.left.toFixed(1)}px, ${this.place.top.toFixed(1)}px)`;
+    if (this.at !== at) { this.at = at; style.transform = at; }
   }
 
   zoomBy(factor) {

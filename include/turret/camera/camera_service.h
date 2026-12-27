@@ -17,6 +17,7 @@ struct CameraSettings {  // unset = unchanged
     std::optional<double> exposure_us, gain_db;
     std::optional<double> frame_rate_hz;     // 0 = as fast as possible
     std::optional<bool> auto_exposure;
+    std::optional<bool> upside_down;         // how it is mounted; saved, not part of presets
 };
 
 class CameraService {
@@ -39,6 +40,7 @@ public:
 struct Jpeg {
     std::shared_ptr<const std::vector<unsigned char>> data;
     uint64_t seq = 0;
+    std::string note;   // about this picture, for the viewer (one line); may be empty
 };
 
 // Browser video. Encoding only happens for cameras with viewers.

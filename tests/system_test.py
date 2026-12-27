@@ -7,7 +7,7 @@ it through the web API, as the page does. Python standard library only.
 Each scenario starts its own turretd on a free port, so they run in parallel.
 """
 import base64, concurrent.futures, http.client, json, math, os, signal, socket
-import struct, subprocess, sys, tempfile, threading, time
+import struct, subprocess, sys, tempfile, threading, time, traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TURRETD, TURRETCTL = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
@@ -317,7 +317,9 @@ def fire():
     assert w.ask(type="disarm")["ok"]
     w.until("off when disarmed", lambda s: s["motion"]["state"] == "safe" and duty(s) == 0, 0.5)
 
+    w.send(type="trigger", value=0)
     arm(w)
+    time.sleep(0.1)                              # it has to be seen released once, too
     press(0.3)
     assert duty(w.state) > 0
     watcher = Ws(t.port)
@@ -420,7 +422,8 @@ if __name__ == "__main__":
                 print(f"ok    {name}: {job.result()}")
             except Exception as e:
                 failed += 1
-                print(f"FAIL  {name}: {type(e).__name__}: {e}")
+                where = [f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == __file__][-1]
+                print(f"FAIL  {name}, line {where}: {type(e).__name__}: {e}")
     for p in Turret.running:                     # a failed scenario leaves its own behind
         if p.poll() is None: p.kill()
     sys.stdout.flush()

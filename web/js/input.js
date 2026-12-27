@@ -1,8 +1,9 @@
 // Mouse, fingers and keys on the picture.
 //
-// A click gives the mouse to the page (Pointer Lock); from then on it moves the
-// aim point. Where the browser cannot do that, and with a finger, dragging the
-// picture moves it instead, and there are buttons for the rest.
+// A click, or arming with E, gives the mouse to the page (Pointer Lock): there is
+// no cursor any more, the mouse turns the view and with it the turret. Left locks
+// on to a target, right fires. Where the browser cannot do that, and with a
+// finger, dragging the picture turns it, and there are buttons for the rest.
 
 import { $, setAttr, report } from './ui.js';
 import { Deliberate } from './aim.js';
@@ -29,7 +30,6 @@ export class Input {
     this.sentAt = 0;
     this.sendTimer = 0;
     this.takeover = new Deliberate(TAKEOVER_PX, TAKEOVER_FADE_MS);
-    this.tookOver = false;
     this.#mouse();
     this.#touch();
     this.#keys();
@@ -37,7 +37,7 @@ export class Input {
     if (!this.canLock) this.#dragOnly();
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.#letGo(); });
     window.addEventListener('blur', () => { this.#letGo(); this.#setShift(false); });
-    link.addEventListener('state', () => { if (!link.state?.track?.steering) this.tookOver = false; });
+    link.addEventListener('state', () => { if (!link.state?.track?.steering) hud.tookOver = false; });
   }
 
   // ------------------------------------------------------------ aim movement
@@ -47,14 +47,15 @@ export class Input {
   #hand(dx, dy) {
     if (!dx && !dy) return;
     const { control, hud, stage } = this;
-    if (control.whyNotMove() || !hud.seen || !stage.lens || this.hud.mark) return;
+    if (control.whyNotMove() || !stage.lens || hud.mark) return;
     const now = performance.now();
-    if (this.link.state.track?.steering && !this.tookOver) {
+    if (this.link.state.track?.steering && !hud.tookOver) {
       if (!this.takeover.push(dx, dy, now)) return;
-      this.tookOver = true;
+      hud.tookOver = true;
     }
     const k = (this.settings.sensitivity * (this.slow ? SLOW : 1)) / stage.place.scale;
-    this.aim.move(stage.lens.shift(this.aim, hud.seen, dx * k, dy * k));
+    this.aim.move(stage.lens.turnBy(dx * k, dy * k, this.aim.pitch), now);
+    hud.handAt = now;
     if (Math.abs(dx) + Math.abs(dy) > 2) this.on.used('move');
     this.#flush();
   }
@@ -94,11 +95,12 @@ export class Input {
     if (!point || !this.stage.camera || !this.stage.inPicture(point)) { this.on.refused('Aim at something in the picture.'); return; }
     this.control.resume();
     this.on.used('track');
-this.control.take();
-    this.link.request({ type: 'track', camera: this.stage.camera.name, x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10, steer: true })
+    this.control.take();
+    const taken = this.stage.video?.note?.t;   // the turret has turned since
+    this.link.request({ type: 'track', camera: this.stage.camera.name, x: Math.round(point.x * 10) / 10, y: Math.round(point.y * 10) / 10, steer: true, ...(taken ? { taken } : {}) })
       .then((r) => { if (!r.ok) this.on.refused(r.error); });
   }
-  #pointFor(e) { return this.captured || !e ? this.hud.reticle : this.stage.toSensor(e.clientX, e.clientY); }
+  #pointFor(e) { return this.captured || !e ? this.hud.aimed : this.stage.toSensor(e.clientX, e.clientY); }
 
   // ------------------------------------------------------------------- mouse
   #mouse() {
@@ -109,17 +111,21 @@ this.control.take();
       e.preventDefault();
       document.activeElement?.blur?.();
       if (this.picker) { if (e.button === 0) { this.picker.down(e.clientX, e.clientY); this.picking = true; } return; }
-      if (e.button === 2) { this.toggleTarget(this.#pointFor(e)); return; }
+      if (e.button === 2 && this.captured) {
+        if (this.control.yielded) this.control.resume();
+        else this.fire();
+        return;
+      }
       if (e.button !== 0) return;
       if (this.control.calibrating && this.link.state.track.state === 'off') { this.pick(this.#pointFor(e)); return; }
       if (this.control.yielded) { this.control.resume(); if (this.captured) return; }
-      if (this.captured) this.fire();
+      if (this.captured) this.toggleTarget(this.#pointFor(e));
       else this.capture(e);
     });
     window.addEventListener('mouseup', (e) => {
+      if (e.button === 2 && this.firedByMouse) { this.firedByMouse = false; this.trigger.release(); }
       if (e.button !== 0) return;
       if (this.picking) { this.picking = false; this.picker?.up(); }
-      if (this.firedByMouse) { this.firedByMouse = false; this.trigger.release(); }
       if (this.drag?.id === 'mouse') this.#endDrag();
     });
     window.addEventListener('mousemove', (e) => {
@@ -128,7 +134,7 @@ this.control.take();
       if (this.captured && !e.movementX && !e.movementY) return;
       const held = (e.buttons & 1) !== 0;
       // Missed the mouse-up, for example outside the window.
-      if (!held && this.firedByMouse) { this.firedByMouse = false; this.trigger.release(); }
+      if (!(e.buttons & 2) && this.firedByMouse) { this.firedByMouse = false; this.trigger.release(); }
       if (!held && this.drag?.id === 'mouse') this.#endDrag();
       if (this.picking) { this.picker?.move(e.clientX, e.clientY); return; }
       if (this.captured) {
@@ -148,16 +154,26 @@ this.control.take();
       if (this.captured) { this.everLocked = true; this.on.used('capture'); } else this.#letGo();
     });
     // Chrome refuses for a moment after Escape: that is not "cannot".
-    document.addEventListener('pointerlockerror', () => { if (!this.everLocked) this.#dragOnly(); });
+    document.addEventListener('pointerlockerror', () => { if (!this.everLocked && this.clicked) this.#dragOnly(); });
   }
 
-  // Never fires: the first click only takes the mouse.
+  // Does nothing else: the first click only takes the mouse. Without a click (after
+  // arming with E) it is only tried.
   capture(e) {
-    if (!this.canLock) { this.#startDrag('mouse', e.clientX, e.clientY); return; }
+    this.clicked = false;
+    if (this.captured) return;
+    if (!this.canLock) { if (e) this.#startDrag('mouse', e.clientX, e.clientY); return; }
+    const plain = () => {
+      this.clicked = Boolean(e);
+      try { this.node.requestPointerLock()?.catch?.(() => {}); } catch { this.#dragOnly(); }     // pointerlockerror tells as well
+    };
+    // The movement as the mouse reports it: the acceleration that systems add for
+    // a cursor makes the same movement of the hand turn the view differently.
     try {
-      const asked = this.node.requestPointerLock();
-      asked?.catch?.(() => {});     // pointerlockerror tells as well
-    } catch { this.#dragOnly(); }
+      const asked = this.node.requestPointerLock({ unadjustedMovement: true });
+      if (asked?.catch) asked.catch((why) => { if (why?.name === 'NotSupportedError') plain(); else this.clicked = Boolean(e); });
+      else this.clicked = Boolean(e);
+    } catch { plain(); }
   }
   release() { if (this.captured) document.exitPointerLock(); }
 
@@ -240,7 +256,7 @@ this.control.take();
     // In case the browser loses track of one of several fingers.
     fire.addEventListener('touchend', (e) => { if (!e.targetTouches.length) { fingers.clear(); this.trigger.release(); } });
     fire.addEventListener('contextmenu', (e) => e.preventDefault());
-    $('lock').addEventListener('click', () => this.toggleTarget(this.hud.reticle));
+    $('lock').addEventListener('click', () => this.toggleTarget(this.hud.aimed));
     $('home').addEventListener('click', () => this.home());
     $('slow').addEventListener('click', () => {
       this.slowSwitch = !this.slowSwitch;
@@ -267,7 +283,7 @@ this.control.take();
       if (e.key === '?') { this.on.panel('help'); return; }
       const does = {
         KeyE: () => arm.begin(),
-        KeyT: () => this.toggleTarget(this.hud.reticle),
+        KeyT: () => this.toggleTarget(this.hud.aimed),
         KeyH: () => this.home(),
         Digit1: () => this.on.panel('camera'), Digit2: () => this.on.panel('aim'), Digit3: () => this.on.panel('system'),
       }[e.code];

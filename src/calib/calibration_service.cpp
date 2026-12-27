@@ -114,6 +114,7 @@ bool CalibrationService::StartMotion(const std::string& camera, std::string* err
     run_->role = Index(camera);
     run_->id = ++runs_;
     run_->serial = cam->serial;
+    run_->upside_down = cam->upside_down;
     run_->last_seen = Clock::now();
     PublishLocked();
     LOG_INFO("calib") << camera << " camera: calibration by motion started";
@@ -208,6 +209,9 @@ void CalibrationService::LookLocked(int i) {
             r.height = c.sensor_height;
         }
         r.roi = c.roi;
+        if (r.unsaved_crosshair && r.upside_down && *r.upside_down != c.upside_down)
+            r.unsaved_crosshair = Pixel{r.model.width - 1 - r.unsaved_crosshair->x, r.model.height - 1 - r.unsaved_crosshair->y};
+        r.upside_down = c.upside_down;
     }
 }
 
@@ -216,6 +220,7 @@ void CalibrationService::UpdateRole(int i) {
     std::string serial;
     int width = 0, height = 0;
     std::optional<Pixel> crosshair;
+    std::optional<bool> upside_down;
     {
         std::lock_guard<std::mutex> l(m_);
         LookLocked(i);
@@ -223,6 +228,7 @@ void CalibrationService::UpdateRole(int i) {
         serial = r.serial;
         width = r.width;
         height = r.height;
+        upside_down = r.upside_down;
         crosshair = r.unsaved_crosshair;
         r.unsaved_crosshair.reset();
     }
@@ -249,7 +255,10 @@ void CalibrationService::UpdateRole(int i) {
         if (!stamp.empty() && problems.empty()) LOG_INFO("calib") << kNames[i] << " camera: using " << f.path;
         changed = true;
     }
-    if (!changed && !crosshair) return;
+    // The camera's holder was turned since. Saved also when there is nothing else
+    // to say: turret_calibrate then knows what its pictures are like.
+    const bool turn = upside_down && *upside_down != f.stored.upside_down;
+    if (!changed && !crosshair && !turn) return;
 
     CameraModel start = CameraModel::FromLens(width > 0 ? width : f.stored.width > 0 ? f.stored.width : kSensorWidth,
                                               height > 0 ? height : f.stored.height > 0 ? f.stored.height : kSensorHeight,
@@ -257,6 +266,7 @@ void CalibrationService::UpdateRole(int i) {
     if (config_.lens_mm <= 0) start.source = "guess";
     // Don't throw away lens data because of a typo in the size.
     const bool fits = f.stored.width == 0 || (f.stored.width == start.width && f.stored.height == start.height);
+    if (turn) TurnCalibration(&f.stored, start.width, start.height);
     if (crosshair && fits) {
         f.stored.crosshair = crosshair;
         if (width > 0) { f.stored.width = width; f.stored.height = height; }
@@ -279,11 +289,10 @@ void CalibrationService::UpdateRole(int i) {
         PublishLocked();
     }
     // Last: a busy SD card can take seconds.
-    if (!crosshair) return;
     std::string error;
-    if (!fits) error = f.path + " is for another sensor size; correct or delete it";
-    else Save(&f, &error);
-    if (!error.empty()) LOG_WARN("calib") << "crosshair not saved: " << error;
+    if (crosshair && !fits) error = f.path + " is for another sensor size; correct or delete it";
+    else if (crosshair || (turn && !f.foreign)) Save(&f, &error);
+    if (!error.empty()) LOG_WARN("calib") << (crosshair ? "crosshair" : "calibration") << " not saved: " << error;
 }
 
 bool CalibrationService::Save(File* f, std::string* error) {
@@ -309,6 +318,8 @@ void CalibrationService::CheckRun() {
         EndRunLocked("calibration stopped: the position of the gimbal was lost. Start again");
     else if (!cam || cam->state == CameraState::Absent || cam->serial != run_->serial)
         EndRunLocked("calibration stopped: the camera was disconnected. Start again");
+    else if (cam->upside_down != run_->upside_down)
+        EndRunLocked("calibration stopped: the picture was turned. Start again");
     else if (Clock::now() - run_->last_seen > kForgotten)
         EndRunLocked("calibration stopped: nothing was tracked for a long time");
 }
@@ -352,7 +363,7 @@ void CalibrationService::Solve() {
         // Cancelled in the meantime: forget the result.
         std::lock_guard<std::mutex> l(m_);
         if (!run_ || run_->id != id) return;
-        const bool use = fit.ok && roles_[i].serial == f.serial;
+        const bool use = fit.ok && roles_[i].serial == f.serial && f.stored.upside_down == run_->upside_down;
         if (use) {
             const Pixel crosshair = roles_[i].model.crosshair;
             roles_[i].model = fit.model;

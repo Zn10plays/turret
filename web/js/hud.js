@@ -1,13 +1,14 @@
-// What is drawn over the picture: launcher mark, aim reticle, target box, the
-// two scales, and the state in the corner and on the frame. The marks move with
-// every frame of the screen; the rest follows the state.
+// The view and what is drawn over it: crosshair, target box, the two scales, and
+// the state in the corner and on the frame.
+//
+// As in a shooter the crosshair stays in the middle and the hand turns the view:
+// see View in aim.js. That happens with every image of the screen; the rest
+// follows the state.
 
 import { $, el, setText, setAttr, show } from './ui.js';
-import { History, Metronome } from './aim.js';
+import { View } from './aim.js';
 
-const STATE_MS = 100;
-const VIDEO_LAG_MS = 100;    // the picture is about this old when it is shown
-const EDGE = { side: 72, top: 150, bottom: 72 };   // an aim point out of sight is shown this far from the window's edge
+const BEHIND_PX = 14;        // the turret's own mark is shown from this far beside the crosshair
 const PX_PER_DEG = 3;
 const WORDS = { unavailable: 'No motors', safe: 'Safe', armed: 'Armed', fault: 'Fault', on_loan: 'Lent' };
 
@@ -46,12 +47,11 @@ function moveScale(s, position, target, axis) {
 export class Hud {
   constructor({ link, control, stage, aim, trigger }) {
     Object.assign(this, { link, control, stage, aim, trigger });
-    this.poses = new History();
-    this.boxes = new History();
-    this.clock = new Metronome(STATE_MS);
+    this.view = new View();
     this.yaw = buildScale($('yaw'), false);
     this.pitch = buildScale($('pitch'), true);
-    this.seen = null;            // pose of the gimbal in the picture on the screen
+    this.handAt = -1e9;          // the hand last moved the aim
+    this.tookOver = false;       // from the tracker, which doesn't know yet
     this.last = performance.now();
     trigger.addEventListener('change', () => this.#firing());
     const frame = (now) => { this.#draw(now); requestAnimationFrame(frame); };
@@ -74,19 +74,10 @@ export class Hud {
 
     if (!link.live) { show($('yaw'), false); show($('pitch'), false); return; }
     const { yaw, pitch } = s.motion;
-    const now = performance.now();
-    const at = this.clock.tick(now);
-    const online = yaw.online && pitch.online;
     show($('yaw'), yaw.online);
     show($('pitch'), pitch.online);
-    if (online) this.poses.add(at, [yaw.position, pitch.position], [yaw.velocity, pitch.velocity]);
-    else this.poses.clear();
-    if (online && state === 'armed') this.aim.report(s.motion, now, link.rtt);
+    if (yaw.online && pitch.online && state === 'armed') this.aim.report(s.motion, performance.now(), link.rtt);
     else this.aim.reset();
-
-    const t = s.track;
-    if (!t || t.state === 'off' || t.camera !== this.stage.camera?.name) this.boxes.clear();
-    else this.boxes.add(at - (t.latency_ms || 0), [t.x, t.y, t.width, t.height]);
   }
 
   #firing() {
@@ -96,67 +87,55 @@ export class Hud {
     setAttr($('launcher'), 'data-pressed', this.trigger.pressed || running);
   }
 
-  // Where the aim reticle is, sensor pixels; the launcher mark if there is none.
-  get reticle() {
-    const { lens } = this.stage;
-    if (!lens) return null;
-    if (!this.control.armed || !this.seen) return lens.crosshair;
-    return lens.markOf(this.aim, this.seen) || lens.crosshair;
+  // What the crosshair is on, sensor pixels in the picture on the screen.
+  get aimed() {
+    const { lens, anchor, rest } = this.stage;
+    return lens && anchor ? { x: anchor.x + lens.crosshair.x - rest.x, y: anchor.y + lens.crosshair.y - rest.y } : null;
   }
 
-  #put(node, p, turned = '') {
-    const to = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px)${turned}`;
+  // The hand steers, not the keys, the tracker or somebody else.
+  get #free() {
+    const { control, link } = this;
+    if (!control.armed || control.other || control.yielded || this.mark) return false;
+    if (link.state.track?.steering && !this.tookOver) return false;
+    return ['yaw', 'pitch'].every((k) => ['aim', 'hold'].includes(control.motion[k].control));
+  }
+
+  #put(node, p, more = '') {
+    const to = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px)${more}`;
     if (node.style.transform !== to) node.style.transform = to;
   }
 
   #draw(now) {
     const dt = Math.min(100, now - this.last);
     this.last = now;
-    const { stage, link, control } = this;
+    const { stage, link, control, aim } = this;
     const { lens } = stage;
     const s = link.state;
     show($('marks'), Boolean(link.live && lens));
     if (!link.live || !lens) return;
-    this.aim.ease(dt);
+    aim.ease(dt);
 
-    const then = now - VIDEO_LAG_MS;
-    const pose = this.poses.read(then);
-    this.seen = pose ? { yaw: pose[0], pitch: pose[1] } : null;
-    if (pose) {
-      const ahead = control.armed;
-      moveScale(this.yaw, pose[0], ahead ? this.aim.yaw : pose[0], s.motion.yaw);
-      moveScale(this.pitch, pose[1], ahead ? this.aim.pitch : pose[1], s.motion.pitch);
-    }
+    const { seen, roi, rest } = stage;
+    const { yaw, pitch } = s.motion;
+    const free = this.#free;
+    stage.layout(this.view.update({ lens, roi, rest, aim, seen, free, dtMs: dt, resting: now - this.handAt, speed: Math.hypot(yaw.velocity, pitch.velocity) }));
+    const at = seen || { yaw: yaw.position, pitch: pitch.position };
+    moveScale(this.yaw, free ? aim.yaw : at.yaw, at.yaw, yaw);
+    moveScale(this.pitch, free ? aim.pitch : at.pitch, at.pitch, pitch);
 
-    const centre = stage.toScreen(this.mark || lens.crosshair);
-    this.#put($('launcher'), centre);
-
-    // While the tracker steers, the box says where it is going.
-    const steered = s.track?.steering && link.live;
-    const free = control.armed && this.seen && !steered && !control.other && !control.yielded && !this.mark;
-    show($('reticle'), Boolean(free));
-    show($('edge'), false);
-    if (free) {
-      const p = stage.toScreen(this.reticle);
-      // Below a few pixels it is only noise in the readings.
-      const dx = p.x - centre.x;
-      const dy = p.y - centre.y;
-      const part = Math.max(0, Math.min(1, (Math.hypot(dx, dy) - 1) / 3));
-      p.x = centre.x + dx * part;
-      p.y = centre.y + dy * part;
-      const a = stage.area;
-      const q = { x: Math.max(a.left + EDGE.side, Math.min(a.left + a.width - EDGE.side, p.x)), y: Math.max(a.top + EDGE.top, Math.min(a.top + a.height - EDGE.bottom, p.y)) };
-      const out = p.x < a.left || p.y < a.top || p.x > a.left + a.width || p.y > a.top + a.height;
-      show($('edge'), out);
-      show($('reticle'), !out);
-      if (out) this.#put($('edge'), q, ` rotate(${Math.atan2(p.y - q.y, p.x - q.x).toFixed(3)}rad)`);
-      else this.#put($('reticle'), p);
-    }
-    this.#box(s, then);
+    const middle = stage.toScreen(this.mark || this.aimed);
+    this.#put($('launcher'), middle);
+    // The turret needs a moment to turn: until then shots go here.
+    const real = stage.toScreen(lens.crosshair);
+    const behind = free && Boolean(seen) && Math.hypot(real.x - middle.x, real.y - middle.y) > BEHIND_PX;
+    show($('behind'), behind);
+    if (behind) this.#put($('behind'), real);
+    this.#box(s);
   }
 
-  #box(s, then) {
-    const b = this.link.live && !this.mark ? this.boxes.read(then) : null;
+  #box(s) {
+    const b = this.mark || !s.track || s.track.state === 'off' ? null : this.stage.video?.note?.box;
     show($('box'), Boolean(b));
     if (!b) return;
     const [x, y, w, h] = b;

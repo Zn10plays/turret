@@ -43,7 +43,8 @@ public:
     void Start();
     void Stop();
 
-    bool Lock(const std::string& camera, double x, double y, bool steer, SourceId person, std::string* error) override;
+    bool Lock(const std::string& camera, double x, double y, std::optional<std::chrono::steady_clock::time_point> taken,
+              bool steer, SourceId person, std::string* error) override;
     void Drop() override;
 
     SourceId id() const override { return SourceId::Tracker; }

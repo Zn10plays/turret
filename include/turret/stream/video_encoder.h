@@ -20,6 +20,11 @@ public:
     VideoEncoder(std::vector<std::string> cameras, int max_width, int jpeg_quality,
                  std::function<void(size_t, bool)> on_demand);
 
+    // What to send along with a picture, asked once it is encoded so that it is
+    // as fresh as can be. Set before the first Encode().
+    using Note = std::function<std::string(const std::string& camera, const camera::Frame&)>;
+    void SetNote(Note note) { note_ = std::move(note); }
+
     // Unknown camera names are ignored by all three (WaitNext still waits, so
     // a caller polling in a loop does not spin).
     void AddViewer(const std::string& camera) override;
@@ -44,6 +49,7 @@ private:
 
     const int max_width_, quality_;
     const std::function<void(size_t, bool)> on_demand_;
+    Note note_;
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<Channel> channels_;

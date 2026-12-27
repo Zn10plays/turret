@@ -64,7 +64,8 @@ void Tracker::Stop() {
 // Requests (any thread)
 // ---------------------------------------------------------------------
 
-bool Tracker::Lock(const std::string& camera, double x, double y, bool steer, SourceId person, std::string* error) {
+bool Tracker::Lock(const std::string& camera, double x, double y,
+                   std::optional<std::chrono::steady_clock::time_point> /*taken*/, bool steer, SourceId person, std::string* error) {
     if (!config_.enabled) { *error = "tracking is switched off in the config"; return false; }
     if (camera != "left" && camera != "right") { *error = "no such camera"; return false; }
     if (!std::isfinite(x) || !std::isfinite(y)) { *error = "not a point in the picture"; return false; }

@@ -2,14 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cerrno>
-#include <cstring>
 #include <filesystem>
 
-#include <fcntl.h>
-#include <unistd.h>
 #include <yaml-cpp/yaml.h>
 
+#include "turret/core/atomic_file.h"
 #include "turret/core/log.h"
 
 namespace turret::camera {
@@ -70,7 +67,7 @@ bool ValidateSettings(const CameraSettings& s, std::string* error) {
 }
 
 PresetStore::PresetStore(const std::vector<CameraPreset>& builtin, const std::string& state_dir)
-    : dir_(state_dir) {
+    {
     for (const auto& p : builtin) {
         NamedPreset n;
         n.name = p.name;
@@ -83,8 +80,8 @@ PresetStore::PresetStore(const std::vector<CameraPreset>& builtin, const std::st
         n.role[1] = r;
         builtin_.push_back(std::move(n));
     }
-    if (dir_.empty()) return;
-    path_ = (std::filesystem::path(dir_) / "presets.yaml").string();
+    if (state_dir.empty()) return;
+    path_ = (std::filesystem::path(state_dir) / "presets.yaml").string();
     Load();
 }
 
@@ -179,8 +176,6 @@ bool PresetStore::Delete(const std::string& name, std::string* error) {
     return true;
 }
 
-// Written next to the old file and renamed over it, so a power cut leaves
-// either the old or the new version.
 bool PresetStore::WriteFile(const std::vector<NamedPreset>& user, std::string* error) const {
     if (path_.empty()) return true;
     YAML::Emitter y;
@@ -205,24 +200,11 @@ bool PresetStore::WriteFile(const std::vector<NamedPreset>& user, std::string* e
     y << YAML::EndSeq << YAML::EndMap;
     const std::string text = std::string(y.c_str()) + "\n";
 
-    std::error_code ec;
-    std::filesystem::create_directories(dir_, ec);
-    const std::string tmp = path_ + ".tmp";
-    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    bool ok = fd >= 0;
-    if (ok) {
-        ok = ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size()) && ::fsync(fd) == 0;
-        const int saved = errno;
-        ::close(fd);
-        errno = saved;
-    }
-    if (ok) ok = ::rename(tmp.c_str(), path_.c_str()) == 0;
-    if (!ok) {
-        *error = std::string("cannot save presets: ") + std::strerror(errno);
-        LOG_WARN("camera") << *error << " (" << path_ << ")";
-        if (fd >= 0) ::unlink(tmp.c_str());
-    }
-    return ok;
+    std::string why;
+    if (WriteFileAtomic(path_, text, &why)) return true;
+    *error = "cannot save presets: " + why;
+    LOG_WARN("camera") << *error << " (" << path_ << ")";
+    return false;
 }
 
 }  // namespace turret::camera

@@ -23,12 +23,12 @@ using std::chrono::milliseconds;
 
 constexpr int kPollMs = 50;
 // The reading thread must have come round within this time for the sticks and
-// L2 to count, e.g. if a callback blocks it.
+// R2 to count, e.g. if a callback blocks it.
 constexpr auto kStale = milliseconds(250);
 // Out of range or an empty battery: Bluetooth takes many seconds to say so. The
 // motion sensors stop at once.
 constexpr auto kSilent = milliseconds(300);
-// Without motion sensors a stick or L2 counts this long after the last change.
+// Without motion sensors a stick or R2 counts this long after the last change.
 constexpr auto kUnchanged = milliseconds(1000);
 // After a gap, button presses from before it may still come in.
 constexpr auto kCatchUp = milliseconds(100);
@@ -36,7 +36,7 @@ constexpr int kSensorLooks = 10;
 
 // L2 and R2 do not always come back to their very end, nor reach the other.
 constexpr double kTriggerDeadzone = 0.05, kTriggerFull = 0.95;
-constexpr double kR2Down = 0.5, kR2Up = 0.35;
+constexpr double kL2Down = 0.5, kL2Up = 0.35;
 
 constexpr size_t kLongBits = 8 * sizeof(unsigned long);
 template <size_t N>
@@ -177,14 +177,14 @@ double Ps4Pad::Calibration::Pressed(int raw) const {
     return std::clamp((x - kTriggerDeadzone) / (kTriggerFull - kTriggerDeadzone), 0.0, 1.0);
 }
 
-void Ps4Pad::SetL2(int raw) {
-    trigger_ = l2_.Pressed(raw);
+void Ps4Pad::SetR2(int raw) {
+    trigger_ = r2_.Pressed(raw);
     if (trigger_ == 0) trigger_ready_ = true;
 }
 
-void Ps4Pad::SetR2(int raw, bool notify) {
-    const double x = r2_.Pressed(raw);
-    Set(Button::R2, x > (down(Button::R2) ? kR2Up : kR2Down), notify);
+void Ps4Pad::SetL2(int raw, bool notify) {
+    const double x = l2_.Pressed(raw);
+    Set(Button::L2, x > (down(Button::L2) ? kL2Up : kL2Down), notify);
 }
 
 void Ps4Pad::Set(Button b, bool down, bool notify) {
@@ -212,14 +212,14 @@ bool Ps4Pad::HandleEvent(const input_event& e) {
             case BTN_TL: Set(Button::L1, down, true); break;
             case BTN_TR: Set(Button::R1, down, true); break;
             case BTN_START: Set(Button::Options, down, true); break;
-            // BTN_TL2 and BTN_TR2 say the same as ABS_Z and ABS_RZ, only coarser.
+            // BTN_TR2 and BTN_TL2 say the same as ABS_RZ and ABS_Z, only coarser.
         }
     } else if (e.type == EV_ABS) {
         switch (e.code) {
             case ABS_Y: pitch_ = -left_y_.Normalize(e.value); break;  // evdev: up = min
             case ABS_RX: yaw_ = right_x_.Normalize(e.value); break;
-            case ABS_Z: SetL2(e.value); break;
-            case ABS_RZ: SetR2(e.value, true); break;
+            case ABS_RZ: SetR2(e.value); break;
+            case ABS_Z: SetL2(e.value, true); break;
             case ABS_HAT0X:
                 Set(Button::Left, e.value < 0, true);
                 Set(Button::Right, e.value > 0, true);
@@ -237,8 +237,8 @@ void Ps4Pad::Sync(const Snapshot& s) {
     dropped_ = false;
     pitch_ = -left_y_.Normalize(s.left_y);
     yaw_ = right_x_.Normalize(s.right_x);
-    SetL2(s.l2);
-    SetR2(s.r2, false);
+    SetR2(s.r2);
+    SetL2(s.l2, false);
     Set(Button::Cross, s.cross, false);
     Set(Button::Circle, s.circle, true);
     Set(Button::Square, s.square, false);
@@ -346,7 +346,7 @@ void Ps4Source::Pressed(Ps4Pad::Button b) {
         case B::Triangle: push(MotionCommand::Type::Home); break;
         case B::Square: if (callbacks_.on_toggle_cameras) callbacks_.on_toggle_cameras(); break;
         case B::R1: if (callbacks_.on_snapshot) callbacks_.on_snapshot(); break;
-        case B::R2: if (callbacks_.on_toggle_track) callbacks_.on_toggle_track(); break;
+        case B::L2: if (callbacks_.on_toggle_track) callbacks_.on_toggle_track(); break;
         case B::Left: nudge(-1, 0); break;
         case B::Right: nudge(1, 0); break;
         case B::Up: nudge(0, -1); break;
@@ -377,7 +377,7 @@ void Ps4Source::Loop() {
 }
 
 void Ps4Source::SyncFrom(int fd) {
-    Ps4Pad::Calibration left_y, right_x, l2, r2;
+    Ps4Pad::Calibration left_y, right_x, r2, l2;
     Ps4Pad::Snapshot s;
     const auto abs = [fd](int code, int* value, Ps4Pad::Calibration* cal) {
         input_absinfo info = {};
@@ -387,8 +387,8 @@ void Ps4Source::SyncFrom(int fd) {
     };
     abs(ABS_Y, &s.left_y, &left_y);
     abs(ABS_RX, &s.right_x, &right_x);
-    abs(ABS_Z, &s.l2, &l2);
     abs(ABS_RZ, &s.r2, &r2);
+    abs(ABS_Z, &s.l2, &l2);
     abs(ABS_HAT0X, &s.hat_x, nullptr);
     abs(ABS_HAT0Y, &s.hat_y, nullptr);
     unsigned long keys[KEY_MAX / kLongBits + 1] = {};
@@ -401,7 +401,7 @@ void Ps4Source::SyncFrom(int fd) {
         s.r1 = HasBit(keys, BTN_TR);
         s.options = HasBit(keys, BTN_START);
     }
-    pad_.SetCalibration(left_y, right_x, l2, r2);
+    pad_.SetCalibration(left_y, right_x, r2, l2);
     pad_.Sync(s);
 }
 

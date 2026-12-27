@@ -71,6 +71,7 @@ constexpr auto kWriteTimeout = 10s;     // a client that takes nothing for this 
 constexpr auto kIdleTimeout = 10s;      // WebSocket: not even a pong
 constexpr auto kSilentTimeout = 2s;     // WebSocket: no message any more -> closed
 constexpr double kMaxLateMs = 300;      // commands older than this are not obeyed
+constexpr auto kStateEvery = 50ms;
 constexpr auto kVideoSlice = 200ms;     // how often video threads look for "cancelled"
 constexpr auto kFrameTimeout = 2s;      // GET /frame
 
@@ -491,6 +492,12 @@ void Server::Impl::HttpConn::ServeVideo(const std::string& camera, bool once) {
         same += other->address == address;
     }
     if (all >= kMaxVideo || same >= kMaxVideoPerAddress) return Fail(503, "too many video viewers");
+#ifdef TCP_NOTSENT_LOWAT
+    // Don't let pictures queue up in the system behind a slow link: each one
+    // waiting there makes everything the viewer sees older.
+    const int waiting = 16 * 1024;
+    ::setsockopt(socket.native_handle(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &waiting, sizeof waiting);
+#endif
     if (!impl.StartVideo(id, camera, once, &viewer)) return Fail(503, "too many video viewers");
     deadline = Clock::time_point::max();
     WatchPeer();
@@ -503,7 +510,8 @@ void Server::Impl::HttpConn::ServeVideo(const std::string& camera, bool once) {
 }
 
 void Server::Impl::HttpConn::OnFrame(const camera::Jpeg& jpeg) {
-    head = "Content-Type: image/jpeg\r\nContent-Length: " + std::to_string(jpeg.data->size()) + "\r\n\r\n";
+    head = "Content-Type: image/jpeg\r\nContent-Length: " + std::to_string(jpeg.data->size()) + "\r\n" +
+           (jpeg.note.empty() ? "" : "X-Frame: " + jpeg.note + "\r\n") + "\r\n";
     image = jpeg.data;
     // The next boundary right away: browsers show an image once they see it.
     tail = "\r\n--frame\r\n";
@@ -715,7 +723,12 @@ void Server::Impl::WsClient::Control(const ClientMessage& m) {
     std::string error;
     if (m.type == Type::Track) {
         if (!impl.deps.tracker) return Result(m.id, false, "tracking is not available");
-        const bool ok = impl.deps.tracker->Lock(m.name, m.x, m.y, m.flag, SourceId::Web, &error);
+        std::optional<Clock::time_point> taken;
+        if (m.taken_ms) {
+            const Clock::time_point t{std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(*m.taken_ms))};
+            if (t <= Clock::now() && Clock::now() - t < 2s) taken = t;
+        }
+        const bool ok = impl.deps.tracker->Lock(m.name, m.x, m.y, taken, m.flag, SourceId::Web, &error);
         return Result(m.id, ok, error);
     }
     if (m.type == Type::Crosshair || m.type == Type::Calibrate) {
@@ -756,7 +769,10 @@ void Server::Impl::WsClient::Slow(const ClientMessage& m) {
         camera::CameraService* cameras = i->deps.cameras;
         switch (m.type) {
             case Type::Stream: cameras->SetStreaming(m.flag); return true;
-            case Type::Camera: return cameras->ApplySettings(m.name, m.settings, error);
+            case Type::Camera:
+                // What was followed will be somewhere else.
+                if (m.settings.upside_down && i->deps.tracker) i->deps.tracker->Drop();
+                return cameras->ApplySettings(m.name, m.settings, error);
             case Type::Preset: return cameras->ApplyPreset(m.name, error);
             case Type::PresetSave: return cameras->SavePreset(m.name, error);
             case Type::PresetDelete: return cameras->DeletePreset(m.name, error);
@@ -1000,7 +1016,7 @@ bool Server::Impl::Start(std::string* error) {
     camera_worker = std::make_unique<Worker>(1, 64);
     network_worker = deps.network ? std::make_unique<Worker>(1, 16, 1000ms, [this] { PollNetwork(); }) : nullptr;
     log_worker = std::make_unique<Worker>(1, 1, 100ms, [this] { CollectLogs(); });
-    tick_worker = std::make_unique<Worker>(1, 1, 100ms, [this] { Tick(); });
+    tick_worker = std::make_unique<Worker>(1, 1, kStateEvery, [this] { Tick(); });
     io_thread = std::thread([this] {
         // An exception (out of memory, say) must not end the thread that
         // handles STOP.

@@ -33,7 +33,7 @@ Keep a hand on the motor power switch.
    tripped: before that it may jump by up to 0.1 rev (36°).
 8. Drive slowly toward each limit: it should slow down and stop at about 0.49.
 9. Check the trigger with the launcher **empty**: nothing while disarmed, a slow motor
-   at a light press of L2, faster when pressed all the way, off when you let go, on
+   at a light press of R2, faster when pressed all the way, off when you let go, on
    STOP, and when you switch the controller off.
 
 ## Is the position right?
@@ -104,7 +104,7 @@ after the program stops asking for it, or dies.
 | | Pin 33 (PWM) | Pin 32 (DIR) |
 |---|---|---|
 | released | 0 V | 0 V |
-| light press of L2 | about 1.3 V | 0 V |
+| light press of R2 | about 1.3 V | 0 V |
 | pressed all the way | about 1.8 V | 0 V |
 
 Don't use the Pi's headphone jack: it may use the same PWM hardware.
