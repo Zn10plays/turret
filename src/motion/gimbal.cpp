@@ -22,6 +22,9 @@ constexpr double kGotoTolerance = 0.002;
 // An aiming axis may always creep, or it would stop short of an aim point close
 // to a limit. It still ends at the aim point.
 constexpr double kAimCreep = 0.005;
+// An aim point may move at this share of max_speed. With none left to catch up
+// or turn back, moteus runs on instead.
+constexpr double kAimShare = 0.9;
 // Soft-limit braking assumes only this fraction of accel_limit is available,
 // leaving headroom for loop latency.
 constexpr double kBrakeAccelFraction = 0.8;
@@ -268,15 +271,18 @@ double Gimbal::SoftLimit(const Axis& axis, double v) const {
     const double pos = axis.state.position + unseen;
     const double a = c.accel_limit * kBrakeAccelFraction;
     const double latency = kBrakeLatencyCycles / config_.control_rate_hz;
+    // A velocity is carried on with if this program stalls; an aiming axis stops
+    // at its aim point by itself.
+    const auto most = [&](double room) { return aim ? std::sqrt(2.0 * a * room) : RunOnSpeed(axis, room); };
 
     if (v > 0.0) {
         const double d = c.max_rev - config_.soft_limit_margin_rev - pos -
                          std::max({now, told, 0.0}) * latency;
-        v = d <= 0.0 ? 0.0 : std::min(v, std::sqrt(2.0 * a * d));
+        v = d <= 0.0 ? 0.0 : std::min(v, most(d));
     } else if (v < 0.0) {
         const double d = pos - (c.min_rev + config_.soft_limit_margin_rev) -
                          std::max({-now, -told, 0.0}) * latency;
-        v = d <= 0.0 ? 0.0 : std::max(v, -std::sqrt(2.0 * a * d));
+        v = d <= 0.0 ? 0.0 : std::max(v, -most(d));
     }
     return v;
 }
@@ -326,10 +332,11 @@ void Gimbal::LimitAim(Axis& axis) {
     if (low > high) low = high = 0.5 * (c.min_rev + c.max_rev);  // tiny range
     if (axis.aim_streamed) {
         const double inside = std::clamp(s.target, low, high);
-        const double most = RunOnSpeed(axis, s.command_velocity > 0.0 ? high - inside : inside - low);
+        const double most = std::min(kAimShare * c.max_speed,
+                                     RunOnSpeed(axis, s.command_velocity > 0.0 ? high - inside : inside - low));
         // Outside: wait at the edge until the target is back.
         s.command_velocity = inside != s.target ? 0.0
-            : std::clamp(s.command_velocity, -std::min(most, c.max_speed), std::min(most, c.max_speed));
+            : std::clamp(s.command_velocity, -most, most);
         s.target = inside;
     }
 

@@ -279,12 +279,14 @@ TEST_CASE("mouse: an axis that was not nudged finishes its Goto") {
 TEST_CASE("mouse: taking over a moving axis starts where it would come to rest") {
     Armed r;
     const bool stream = GENERATE(false, true);
+    r.g.SetTarget(-0.3, 0);                // room to get up to speed
+    r.Run(3);
     for (int i = 0; i < 80; ++i) {
         if (stream) r.g.SetAim(-0.3 + i * 0.005, 0, 1.0, 0);
         else r.g.SetVelocity(1.0, 0);
         r.g.Update();
     }
-    REQUIRE(r.g.yaw().velocity > 0.9);
+    REQUIRE(r.g.yaw().velocity > 0.85);
     r.g.Brake();
     r.g.NudgeAim(1e-6, 0);
     const double rest = r.Rest();
@@ -536,7 +538,7 @@ TEST_CASE("Aim holds the limits, without trips, at the extremes the config allow
     if (speed > 1) CHECK(peak > 0.35);  // the slow ones do not get there in time
 }
 
-TEST_CASE("Aim with an uneven loop and lost replies stays inside, without trips") {
+TEST_CASE("with an uneven loop and lost replies the axes stay inside, without trips") {
     struct Flaky : MotorBus {
         SimMotorBus sim{0.0001};   // time passes by Advance()
         bool deaf = false;
@@ -554,7 +556,10 @@ TEST_CASE("Aim with an uneven loop and lost replies stays inside, without trips"
     g.Arm();
     double t = 0;
     int deaf_for = 0;
-    const bool mouse = GENERATE(false, true);
+    enum class By { Aim, Mouse, Stick };
+    const By by = GENERATE(By::Aim, By::Mouse, By::Stick);
+    // The stick has nowhere to stop by itself when this program stalls.
+    const double most = by == By::Stick ? 0.498 : 0.492;
     for (int i = 0; i < 200 * 30; ++i) {
         const double dt = uniform(rng) < 0.01 ? 0.06 * uniform(rng) + 0.005 : 0.004 + 0.002 * uniform(rng);
         if (uniform(rng) < 0.005) deaf_for = static_cast<int>(uniform(rng) * 15);
@@ -564,13 +569,14 @@ TEST_CASE("Aim with an uneven loop and lost replies stays inside, without trips"
         // Out past both limits and back, at 0.9 rev/s.
         const double phase = std::fmod(t, 4.0);
         const double at = phase < 2 ? 0.9 - 0.9 * phase : 0.9 * (phase - 2) - 0.9, v = phase < 2 ? -0.9 : 0.9;
-        if (mouse) g.NudgeAim(v * dt, v * dt);
-        else g.SetAim(at, at, v, v);
+        if (by == By::Mouse) g.NudgeAim(v * dt, v * dt);
+        else if (by == By::Aim) g.SetAim(at, at, v, v);
+        else g.SetVelocity(v, v);
         g.Update(dt);
         INFO("seed " << seed << " t " << t << ": " << g.fault_message());
         REQUIRE(g.armed());
-        REQUIRE(std::abs(bus.sim.Get(2).position) <= 0.492);
-        REQUIRE(std::abs(bus.sim.Get(1).position) <= 0.492);
+        REQUIRE(std::abs(bus.sim.Get(2).position) <= most);
+        REQUIRE(std::abs(bus.sim.Get(1).position) <= most);
     }
 }
 
@@ -582,6 +588,18 @@ TEST_CASE("a target moving outward when the program dies does not carry the axis
     r.bus.Advance(0.09);  // the watchdog is about to act
     CHECK(r.bus.Get(2).position > at - 0.02);
     CHECK(r.bus.Get(2).position <= 0.491);
+}
+
+TEST_CASE("a target that is as fast as the axis and jumps back does not trip it") {
+    Armed r;
+    const double fast = 1.2 * r.cfg.pitch.max_speed;
+    double at = -0.3;
+    r.g.SetTarget(0, at);
+    r.Run(4);
+    for (; at < 0.2; at += fast / 200) { r.g.SetAim(0, at, 0, fast); r.g.Update(); }
+    for (int i = 0; i < 200; ++i) { r.g.SetAim(0, at - 0.3, 0, fast); r.g.Update(); }
+    INFO(r.g.fault_message());
+    CHECK(r.g.armed());
 }
 
 TEST_CASE("the simulated motor treats a moving target like moteus") {
