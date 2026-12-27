@@ -135,12 +135,12 @@ How the modes change:
 
 Three layers, from gentle to drastic:
 
-1. **Soft limit.** Velocity toward a limit is capped at `sqrt(2·a·d)`, where
-   `d` is the distance left (minus `soft_limit_margin_rev`) and `a` is 80 % of
-   the accel limit. `d` also leaves room for two cycles of travel. This is the fastest speed from which the axis can still
-   brake to a stop in time. In practice the gimbal slows down smoothly and
-   stops just short of the limit, about 0.49 rev for a 0.5 rev limit. Moving
-   away from the limit is never restricted.
+1. **Soft limit.** Velocity toward a limit is capped at `sqrt(2·a·d)`: the fastest speed
+   from which the axis can still brake to a stop in time. `d` is the distance left, minus
+   `soft_limit_margin_rev` and two cycles of travel, and `a` is 80 % of the accel limit.
+   With a stick the cap is a bit lower, so that the axis also stops in time if the program
+   stalls for 0.1 s. The gimbal slows down smoothly and stops just short of the limit, about
+   0.49 rev for a 0.5 rev limit. Moving away from the limit is never restricted.
 2. **Clamping.** Hold points and Goto targets are clamped to
    `[min_rev, max_rev]`.
 3. **Trip.** This stops both motors and disarms the gimbal. It happens if:

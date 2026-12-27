@@ -210,7 +210,7 @@ stateDiagram-v2
 
 - **Who is in control:** one at a time. A PS4 stick takes over from the browser, and
   either takes over from the tracker.
-- **If you lose the connection,** the trigger goes off at once, the turret brakes,
+- **If you lose the connection,** the trigger goes off within about 0.4 s, the turret brakes,
   holds, and switches its motors off after 5 seconds.
 
 ### Everyday commands

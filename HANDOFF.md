@@ -15,10 +15,13 @@ it changes.*
 ## In short
 
 - One program, `turretd`, runs the motors, camera, trigger and web page. It is on
-  `master`, builds, and passes all 286 tests.
+  `master`, builds, and passes all 294 tests.
 - **Most of it has only run in simulation.** On the real turret, an earlier version
   streamed the camera and was armed and disarmed with the PS4 controller. Mouse aiming,
   the trigger motor, calibration and tracking are newer than that.
+- An independent review of motors, trigger and tracking together (26 December) found seven
+  problems. Six are fixed and the seventh, overshooting a travel limit, is much smaller now. Each has a
+  test in simulation. None of this has been checked on the real turret.
 - The next big step is a careful first run on the real hardware.
 
 > [!WARNING]
@@ -60,13 +63,7 @@ it changes.*
 
 In this order.
 
-### 1. Have the safety-critical parts reviewed together
-
-Motion, trigger and tracking were each tested, but nobody has yet reviewed how they work
-together. Look for ways the trigger could stay on, the turret could move when nobody asked, or
-the limits could be passed. Start with `src/motion/`, `src/input/` and `src/trigger/`.
-
-### 2. First run on the hardware
+### 1. First run on the hardware
 
 1. Run `deploy/setup-pi.sh --check`. The last check found the trigger's PWM output, the
    camera's USB rule and the processor speed setting missing. Then run it with `sudo` and
@@ -77,16 +74,20 @@ the limits could be passed. Start with `src/motion/`, `src/input/` and `src/trig
    measurement. Older code drove GPIO2 instead.
 3. Do the [first power-up checks](docs/hardware.md#first-power-up). They include setting
    `servo.max_position_slip` in both motor controllers.
-4. Try aiming at low speed, then the trigger with an empty launcher. Does the motor start at
+4. **Check that a lost PS4 controller stops everything.** With the launcher empty, connect the
+   controller and look at the log: it must not say `no motion sensors found`. Then hold L2 and carry the
+   controller out of range. The motor must stop within about half a second. Before this was fixed, it
+   would have run on for up to about 20 seconds.
+5. Try aiming at low speed, then the trigger with an empty launcher. Does the motor start at
    40 %? If not, raise `trigger.min_duty`.
-5. Calibrate: checkerboard, then by moving, then the crosshair
+6. Calibrate: checkerboard, then by moving, then the crosshair
    ([how](README.md#aim-and-calibration)).
-6. Check the camera's time stamps: lock on to a fixed object **while disarmed** and turn the
+7. Check the camera's time stamps: lock on to a fixed object **while disarmed** and turn the
    turret by hand. `track.yaw` and `track.pitch` in the [status](docs/api.md) should stay nearly still. If they
    swing along, the pictures are dated wrongly (`src/camera/basler_camera.cpp`).
-7. Track a balloon. If the turret trails behind it, raise `track.latency_ms`. If it runs ahead, lower it.
+8. Track a balloon. If the turret trails behind it, raise `track.latency_ms`. If it runs ahead, lower it.
 
-### 3. Install it as a service
+### 2. Install it as a service
 
 `sudo deploy/install.sh`, then check a reboot, unplugging the camera, losing the
 controller, and [borrowing the hardware](docs/development.md#work-with-the-real-hardware).
@@ -105,7 +106,7 @@ Test the hotspot last and over a network cable, because it takes the Pi off the 
 
 | Problem | What it means |
 |---|---|
-| With a stick at full speed, a stall of the control loop of up to 65 ms let the simulated axis reach 0.519 turn, or 0.529 when motor replies were lost too | past the 0.5 limit, just short of the switch-off at 0.53. Mouse aiming stayed within 0.490. Slowing down earlier would fix it, but feels sluggish near the limits. Undecided |
+| When stick, mouse and tracking alternate quickly near a limit while the program stalls or motor replies are lost, the simulated axis reached 0.522 turn | past the 0.5 limit, short of the switch-off at 0.53. Each of them alone stayed within 0.496 |
 | If yaw is turned by exactly 45° (or a multiple) while its power is off, the program can't notice | its limits are then off by the same angle, and the cables may be pulled. Look at the turret before arming ([why](docs/hardware.md#is-the-position-right)) |
 | The page doesn't know the lens distortion or tilt | what it draws is slightly off near the edges of the picture |
 | Firing without a live picture is allowed | see [open questions](#open-questions-for-the-owner) |

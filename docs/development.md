@@ -68,9 +68,13 @@ before it counts, so a stick that is already held can't cause a jump.
 
 In the browser, one client holds control. Its jog messages expire after 300 ms.
 
-The tracker is the lowest. It only counts while a person's page or controller is
-connected, never arms, never fires, and doesn't resume by itself after a person took
-over.
+The tracker is the lowest. It works for the person who locked on: when their page or
+controller is gone, it stops, even if someone else is connected. It never arms, never fires,
+and doesn't resume by itself after a person took over.
+
+A PS4 controller only reports changes, so a lost link looks like a stick held still.
+`Ps4Source` therefore also reads the controller's motion sensors, which report all the time:
+300 ms without them counts as disconnected.
 
 ## Work with the real hardware
 
