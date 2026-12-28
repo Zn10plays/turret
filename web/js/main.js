@@ -31,7 +31,7 @@ const stage = new Stage(link);
 const aim = new AimPoint();
 const trigger = new Trigger(link, control);
 const hud = new Hud({ link, control, stage, aim, trigger });
-const settings = { sensitivity: stored('sensitivity', 1) };
+const settings = { sensitivity: stored('sensitivity', 2) };
 const hints = new Hints(stored('used', []), (used) => store('used', used));
 
 let zoomTimer = 0;

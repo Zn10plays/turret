@@ -101,7 +101,8 @@ never moves the other axis.
 
 The mouse moves an **aim point**, and the turret follows it. One pixel on the screen moves
 it by the angle that this pixel covers in the picture, so at an aim speed of 1 the picture
-moves exactly with the hand. The page shows the view from the aim point: it knows where the
+moves exactly with the hand. The default is 2: the same movement turns the turret twice as
+far. The *Aim speed* slider (key 2) sets it from 0.25 to 4, for each browser. The page shows the view from the aim point: it knows where the
 turret looked when each picture was taken, and shifts the picture by the difference, for every
 image of the screen. The delay of the video is therefore not felt when aiming, only when
 something in the picture moves. The aim point can run ahead of the turret by `aim_max_lead_rev` at most, so the

@@ -192,6 +192,9 @@ move the mouse, and the turret follows a moment later. While it is still turning
 yellow ring shows where the launcher points right now. The view can get ahead of the
 turret by about 30 degrees at most.
 
+**Aiming feels too slow or too fast?** Open *Aim* (key 2) and move the *Aim speed* slider. It
+starts at 2×, and this browser remembers it. Hold Shift to aim slowly.
+
 **The picture is upside down?** Open *Camera* (key 1) and switch *Mounted upside down* on. It
 is saved, for left and right separately. Switch it before you calibrate; a calibration that is already
 there is converted.
