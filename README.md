@@ -359,8 +359,8 @@ code. A typo is reported and never ignored.
 
 | Setting | Now | What it does |
 |---|---|---|
-| `motion.yaw.max_speed`, `motion.pitch.max_speed` | 1.0, 0.4 | top speed in turns per second |
-| `motion.yaw.accel_limit`, `motion.pitch.accel_limit` | 4.0, 1.5 | lower = softer, higher = snappier |
+| `motion.yaw.max_speed`, `motion.pitch.max_speed` | 1.0, 0.7 | top speed in turns per second |
+| `motion.yaw.accel_limit`, `motion.pitch.accel_limit` | 4.0, 2.5 | lower = softer, higher = snappier |
 | `motion.yaw.min_rev`, `max_rev` | -0.5, 0.5 | travel, can only be made smaller |
 | `trigger.min_duty`, `max_duty` | 0.40, 0.55 | motor power at a light and a full press |
 | `cameras.lens_mm` | 8 | focal length printed on the lens |

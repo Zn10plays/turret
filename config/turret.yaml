@@ -13,11 +13,11 @@ motion:
   # Revolutions and rev/s of the gimbal output; positive = right / up.
   # min/max can be narrowed here but never widened past +-0.5.
   yaw:   {motor_id: 2, can_bus: 1, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 1.0, accel_limit: 4.0, goto_speed: 0.5, max_torque: 1.0, gear_ratio: 8}
-  pitch: {motor_id: 1, can_bus: 3, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 0.4, accel_limit: 1.5, goto_speed: 0.2, max_torque: 1.0, gear_ratio: 10, starts_near_zero: true}
+  pitch: {motor_id: 1, can_bus: 3, direction: 1, min_rev: -0.5, max_rev: 0.5, max_speed: 0.7, accel_limit: 2.5, goto_speed: 0.2, max_torque: 1.0, gear_ratio: 10, starts_near_zero: true}
   lost_source_disarm_s: 5   # controller/browser vanished: brake, hold, then disarm
   teleop:
     yaw:   {gain: 1.0, max: 1.0, deadzone: 0.08, expo: 0.5}
-    pitch: {gain: 0.35, max: 0.35, deadzone: 0.08, expo: 0.5}
+    pitch: {gain: 0.6, max: 0.6, deadzone: 0.08, expo: 0.5}
     fine_scale: 0.2
 
 input:
